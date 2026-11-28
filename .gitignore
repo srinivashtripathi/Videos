@@ -1,0 +1,12 @@
+venv/
+.env
+client_secret.json
+token.json
+video_meta.json
+__pycache__/
+*.mp4
+*.mp3
+*.jpg
+*.srt
+*.vtt
+*.glb

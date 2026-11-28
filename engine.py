@@ -1,0 +1,1049 @@
+import os
+import re
+import json
+import time
+import math
+import asyncio
+import argparse
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+import numpy as np
+import requests
+import anthropic
+import edge_tts
+from dotenv import load_dotenv
+from moviepy.editor import (
+    AudioFileClip,
+    CompositeAudioClip,
+    ImageClip,
+    VideoFileClip,
+    CompositeVideoClip,
+    concatenate_videoclips,
+)
+import moviepy.video.fx.all as vfx
+import moviepy.audio.fx.all as afx
+
+load_dotenv()
+
+POLLINATIONS_BASE = "https://gen.pollinations.ai"
+CANVAS_SIZE = (1080, 1920)
+USED_TOPICS_FILE = "used_topics.json"
+META_OUTPUT_FILE = "video_meta.json"
+
+
+def clean_json_response(raw_text: str) -> dict:
+    cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text.strip())
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1:
+        cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
+
+
+def parse_env_list(var_name: str, default: str) -> list[str]:
+    raw = os.getenv(var_name, default)
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+class PollinationsHub:
+    """Unified Pollinations client with live model discovery, I2V motion, and failover."""
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.headers = {"Authorization": f"Bearer {api_key}"}
+        self.catalog = self._discover_all_models()
+
+    def _extract_model_ids(self, payload) -> list[str]:
+        items = payload.get("data", []) if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return []
+        ids = []
+        for entry in items:
+            if isinstance(entry, str):
+                ids.append(entry)
+            elif isinstance(entry, dict):
+                mid = entry.get("id") or entry.get("name")
+                if mid:
+                    ids.append(mid)
+                aliases = entry.get("aliases") or []
+                if isinstance(aliases, list):
+                    ids.extend(a for a in aliases if isinstance(a, str))
+        return list(dict.fromkeys(ids))
+
+    def _fetch_catalog_endpoint(self, path: str) -> list[str]:
+        try:
+            r = requests.get(f"{POLLINATIONS_BASE}{path}", timeout=15)
+            r.raise_for_status()
+            return self._extract_model_ids(r.json())
+        except Exception as e:
+            print(f"[Pollinations] Could not fetch {path}: {e}")
+            return []
+
+    def _discover_all_models(self) -> dict[str, list[str]]:
+        print("[Pollinations] Discovering live model catalogs...")
+        all_v1 = self._fetch_catalog_endpoint("/v1/models")
+        text_models = self._fetch_catalog_endpoint("/text/models")
+        image_models = self._fetch_catalog_endpoint("/image/models")
+        video_models = self._fetch_catalog_endpoint("/video/models")
+        audio_models = self._fetch_catalog_endpoint("/audio/models")
+        models_3d = self._fetch_catalog_endpoint("/3d/models")
+
+        embed_models = [m for m in all_v1 if "embed" in m.lower()]
+        music_models = [
+            m
+            for m in audio_models
+            if any(k in m.lower() for k in ("music", "suno", "lyria", "elevenmusic"))
+        ]
+        return {
+            "text": text_models or all_v1,
+            "image": image_models,
+            "video": video_models,
+            "music": music_models,
+            "embeddings": embed_models,
+            "3d": models_3d,
+        }
+
+    def check_balance(self):
+        try:
+            r = requests.get(f"{POLLINATIONS_BASE}/account/balance", headers=self.headers, timeout=10)
+            if r.ok:
+                print(f"[Pollinations] Account Balance: {r.json()}")
+        except Exception:
+            pass
+
+    def build_chain(self, category: str, preferred: list[str], max_models: int = 5) -> list[str]:
+        live = self.catalog.get(category, [])
+        if live:
+            verified_pref = [m for m in preferred if m in live]
+            unverified_pref = [m for m in preferred if m not in live]
+            chain = list(dict.fromkeys(verified_pref + live + unverified_pref))
+        else:
+            chain = list(dict.fromkeys(preferred))
+        return chain[:max_models]
+
+    def embed_texts(self, texts: list[str], preferred: list[str]) -> list[list[float]] | None:
+        for model in self.build_chain("embeddings", preferred, max_models=3):
+            try:
+                r = requests.post(
+                    f"{POLLINATIONS_BASE}/v1/embeddings",
+                    headers={**self.headers, "Content-Type": "application/json"},
+                    json={"model": model, "input": texts},
+                    timeout=30,
+                )
+                r.raise_for_status()
+                data = r.json().get("data", [])
+                if len(data) == len(texts):
+                    print(f"[Pollinations Embeddings] Ranked via {model}")
+                    return [item["embedding"] for item in data]
+            except Exception as e:
+                print(f"[Pollinations Embeddings] {model} skipped: {e}")
+        return None
+
+    def chat_json(self, system_prompt: str, user_payload: str, preferred: list[str]) -> dict:
+        last_err = None
+        for model in self.build_chain("text", preferred, max_models=5):
+            try:
+                print(f"[Pollinations Text] Trying model: {model}")
+                r = requests.post(
+                    f"{POLLINATIONS_BASE}/v1/chat/completions",
+                    headers={**self.headers, "Content-Type": "application/json"},
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_payload},
+                        ],
+                    },
+                    timeout=90,
+                )
+                r.raise_for_status()
+                return clean_json_response(r.json()["choices"][0]["message"]["content"])
+            except Exception as e:
+                print(f"[Pollinations Text] {model} failed: {e}")
+                last_err = e
+        raise RuntimeError(f"All Pollinations text models failed: {last_err}")
+
+    def generate_image(self, prompt: str, out_path: str, preferred: list[str]) -> str:
+        last_err = None
+        encoded = urllib.parse.quote(prompt)
+        for model in self.build_chain("image", preferred, max_models=5):
+            try:
+                print(f"[Pollinations Image] Generating keyframe with {model}...")
+                url = (
+                    f"{POLLINATIONS_BASE}/image/{encoded}"
+                    f"?model={urllib.parse.quote(model)}&width=1080&height=1920&nologo=true"
+                )
+                r = requests.get(url, headers=self.headers, timeout=90)
+                r.raise_for_status()
+                if len(r.content) < 5000:
+                    raise ValueError("Image payload too small.")
+                with open(out_path, "wb") as f:
+                    f.write(r.content)
+                return out_path
+            except Exception as e:
+                print(f"[Pollinations Image] {model} failed: {e}")
+                last_err = e
+        raise RuntimeError(f"All Pollinations image models failed: {last_err}")
+
+    def upload_media(self, file_path: str) -> str | None:
+        """Uploads a keyframe image to Pollinations media storage so video models can animate it (I2V)."""
+        try:
+            with open(file_path, "rb") as f:
+                r = requests.post(
+                    f"{POLLINATIONS_BASE}/upload",
+                    headers=self.headers,
+                    files={"file": (os.path.basename(file_path), f, "image/jpeg")},
+                    timeout=30,
+                )
+            r.raise_for_status()
+            data = r.json()
+            url = data.get("url")
+            if not url and data.get("id"):
+                url = f"{POLLINATIONS_BASE}/{data['id']}"
+            if url:
+                print("[Pollinations Upload] Keyframe uploaded for I2V animation.")
+            return url
+        except Exception as e:
+            print(f"[Pollinations Upload] I2V upload skipped ({e}); will use Text-to-Video.")
+            return None
+
+    def generate_video(
+        self,
+        motion_prompt: str,
+        out_path: str,
+        preferred: list[str],
+        duration: int = 5,
+        reference_image_url: str | None = None,
+    ) -> str | None:
+        encoded = urllib.parse.quote(motion_prompt)
+        models = self.build_chain("video", preferred, max_models=5)
+
+        for model in models:
+            attempts = [True, False] if reference_image_url else [False]
+            for use_ref in attempts:
+                try:
+                    mode_tag = "I2V" if use_ref else "T2V"
+                    print(f"[Pollinations Video/{mode_tag}] Animating {duration}s clip with {model}...")
+                    params = [
+                        f"model={urllib.parse.quote(model)}",
+                        f"duration={duration}",
+                        "aspectRatio=9:16",
+                    ]
+                    if use_ref and reference_image_url:
+                        params.append(f"image[0]={urllib.parse.quote(reference_image_url, safe='')}")
+                    url = f"{POLLINATIONS_BASE}/video/{encoded}?{'&'.join(params)}"
+                    r = requests.get(url, headers=self.headers, timeout=210)
+                    r.raise_for_status()
+                    ctype = r.headers.get("Content-Type", "")
+                    if "json" in ctype or "text" in ctype or len(r.content) < 25000:
+                        raise ValueError(f"Non-video response ({ctype}, {len(r.content)} bytes)")
+                    with open(out_path, "wb") as f:
+                        f.write(r.content)
+                    print(f"[Pollinations Video/{mode_tag}] Success: {out_path}")
+                    return out_path
+                except Exception as e:
+                    print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
+        return None
+
+    def generate_music(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
+        encoded = urllib.parse.quote(prompt)
+        for model in self.build_chain("music", preferred, max_models=3):
+            try:
+                print(f"[Pollinations Music] Composing background score via {model}...")
+                url = f"{POLLINATIONS_BASE}/audio/{encoded}?model={urllib.parse.quote(model)}"
+                r = requests.get(url, headers=self.headers, timeout=120)
+                r.raise_for_status()
+                if len(r.content) < 5000:
+                    raise ValueError("Music payload too small.")
+                with open(out_path, "wb") as f:
+                    f.write(r.content)
+                return out_path
+            except Exception as e:
+                print(f"[Pollinations Music] {model} failed: {e}")
+        return None
+
+    def generate_3d_asset(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
+        encoded = urllib.parse.quote(prompt)
+        for model in self.build_chain("3d", preferred, max_models=2):
+            try:
+                print(f"[Pollinations 3D] Generating GLB via {model}...")
+                url = f"{POLLINATIONS_BASE}/3d/{encoded}?model={urllib.parse.quote(model)}&resolution=low"
+                r = requests.get(url, headers=self.headers, timeout=180)
+                r.raise_for_status()
+                if len(r.content) < 5000:
+                    raise ValueError("3D payload too small.")
+                with open(out_path, "wb") as f:
+                    f.write(r.content)
+                return out_path
+            except Exception as e:
+                print(f"[Pollinations 3D] {model} failed: {e}")
+        return None
+
+
+class ClaudeHealer:
+    """Self-healing debugger & 1-minute script duration calibrator."""
+
+    def __init__(self, api_key: str, model: str, poll_hub: PollinationsHub, text_models: list[str]):
+        self.client = anthropic.Anthropic(api_key=api_key) if api_key else None
+        self.model = model
+        self.poll_hub = poll_hub
+        self.text_models = text_models
+
+    def calibrate_hindi_duration(
+        self, data: dict, current_dur: float, min_dur: float, max_dur: float, target_scenes: int
+    ) -> dict:
+        action = "EXPAND" if current_dur < min_dur else "TIGHTEN"
+        print(
+            f"[Healer] Audio is {current_dur:.1f}s (target {min_dur:.0f}-{max_dur:.0f}s). "
+            f"Asking Claude to {action}..."
+        )
+        prompt = (
+            f"This Hindi viral Short script lasted {current_dur:.1f} seconds, but it MUST land strictly "
+            f"between {min_dur:.0f} and {max_dur:.0f} seconds (1 full minute = roughly 165 to 185 Hindi words "
+            f"in Devanagari, plain spoken text with ZERO emojis or stage brackets).\n"
+            f"{action} the script while keeping the explosive 2-second hook, escalating mid-video twists, "
+            f"and loop ending. Ensure 'scenes' contains {target_scenes} English scene objects (each with "
+            f"'image_prompt' and 'motion_prompt') and preserve 'youtube_title', 'youtube_description', "
+            f"'youtube_tags', and 'music_prompt'.\n"
+            f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
+        )
+        if self.client:
+            try:
+                res = self.client.messages.create(
+                    model=self.model,
+                    max_tokens=2200,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                return clean_json_response(res.content[0].text)
+            except Exception as e:
+                print(f"[Healer] Claude calibrate failed ({e}); trying Pollinations Text...")
+        return self.poll_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
+
+    def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
+        print(f"[Healer] Patching failure at '{step}'...")
+        format_rule = (
+            f"Return ONLY valid raw JSON with keys: 'script' (165-185 words natural Hindi in Devanagari, "
+            f"no emojis or markdown), 'scenes' (array of {target_scenes} objects, each with 'image_prompt' and "
+            f"'motion_prompt' in English), 'music_prompt' (English instrumental prompt), "
+            f"'youtube_title' (catchy Hindi/Hinglish title under 85 chars + #Shorts), "
+            f"'youtube_description' (2-line Hindi hook + 5 hashtags), and 'youtube_tags' (array of 10 strings)."
+            if expect_json
+            else "Return ONLY a single simplified, safe English visual prompt string with no markdown."
+        )
+        prompt = (
+            f"Pipeline crashed at '{step}'.\nFaulty Data: {data}\nError: {trace}\n"
+            f"Fix the data so the step succeeds. {format_rule}"
+        )
+        if self.client:
+            try:
+                res = self.client.messages.create(
+                    model=self.model,
+                    max_tokens=2200,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                text = res.content[0].text.strip()
+                return clean_json_response(text) if expect_json else text
+            except Exception as e:
+                print(f"[Healer] Direct Claude failed ({e}); using Pollinations Text...")
+
+        if expect_json:
+            try:
+                return self.poll_hub.chat_json("You are an automated JSON pipeline debugger.", prompt, self.text_models)
+            except Exception:
+                pass
+            return {
+                "script": (
+                    "रुक जाओ! अगर तुमने इस पुराने मंदिर का दरवाज़ा खोला, तो वापस लौटने का कोई रास्ता नहीं बचेगा। "
+                    "एक अंधेरी रात हमारा छोटा मुसाफिर जंगल में रास्ता भटककर इस काई से ढके रहस्यमयी मंदिर में पहुँच गया। "
+                    "अंदर कदम रखते ही हवा एकदम थम गई और पत्थरों की दरारों से अजीब सी हरी रोशनी चमकने लगी। "
+                    "उसे लगा ये कोई साधारण खजाना है, इसलिए वो धीरे-धीरे सीढ़ियाँ उतरता गया। "
+                    "लेकिन तभी, उसके ठीक पीछे की दीवार हिलने लगी और एक विशाल काली परछाईं बाहर निकल आई! "
+                    "उसकी खाली सफेद आँखें सीधे हमारे मुसाफिर पर टिक गईं। वो जान बचाकर भागा, "
+                    "टूटे हुए खंभों से छलांग लगाता हुआ और झूलती बेलों के नीचे से फिसलता हुआ। "
+                    "मगर असली खतरा अभी बाकी था! आगे एक पुराना टूटा हुआ लकड़ी का पुल था और नीचे गहरी काली खाई। "
+                    "जैसे ही वो उस पर दौड़ा, एक-एक करके तख्ते टूटकर नीचे गिरने लगे। "
+                    "पीछे मुड़कर देखा तो वो परछाईं काले धुएं की लहर बनकर हवा में उड़ती हुई ठीक उस पर झपट पड़ी! "
+                    "बचने का कोई रास्ता नहीं बचा था, लेकिन तभी टूटी छत से सूरज की एक तेज़ सुनहरी किरण अंदर आ गिरी। "
+                    "मुसाफिर ने अपनी पूरी ताकत लगाकर रोशनी की तरफ आखिरी छलांग लगाई। "
+                    "सूरज की किरण लगते ही वो राक्षस चीखकर चमकती राख में बदल गया और जंगल फिर से शांत हो गया। "
+                    "और यही वजह है कि आज भी लोग कहते हैं..."
+                ),
+                "scenes": [
+                    {"image_prompt": "stickman explorer standing before giant mossy ancient temple gate at dusk", "motion_prompt": "stickman pushes open heavy mossy stone door, mist drifting outward, slow zoom in"},
+                    {"image_prompt": "dark stone temple hallway with glowing emerald cracks in walls", "motion_prompt": "stickman walks cautiously down glowing corridor, green spores floating upward, smooth tracking shot"},
+                    {"image_prompt": "stickman stepping down ancient mossy stone stairs holding a small lantern", "motion_prompt": "stickman descends stairs carefully as lantern light flickers across mossy carvings"},
+                    {"image_prompt": "massive dark horned shadow spirit emerging from stone wall behind stickman", "motion_prompt": "black smoke tendrils erupt from the wall forming a towering shadow monster, stickman gasps and spins around"},
+                    {"image_prompt": "close up of shadow monster glowing hollow white eyes staring down", "motion_prompt": "swirling ink smoke intensifies around glowing white eyes, dramatic camera push in"},
+                    {"image_prompt": "stickman sprinting fast between ancient temple pillars with hanging vines", "motion_prompt": "stickman runs at full speed dodging rubble, vines whipping in the wind, fast side tracking camera"},
+                    {"image_prompt": "stickman leaping over fallen mossy stone column inside ruined hall", "motion_prompt": "stickman jumps dramatically mid-air over broken pillar, dust flying behind"},
+                    {"image_prompt": "stickman sprinting across crumbling wooden suspension bridge over dark abyss", "motion_prompt": "wooden planks snap and fall into the chasm behind running stickman, shaky action camera"},
+                    {"image_prompt": "giant wave of black shadow smoke surging across chasm toward stickman", "motion_prompt": "thick dark smoke monster lunges rapidly across the gap with fierce gusts of wind"},
+                    {"image_prompt": "blinding golden beam of sunlight stabbing through broken temple ceiling", "motion_prompt": "stickman leaps high into the golden sunbeam, sparkling dust swirling brightly"},
+                    {"image_prompt": "shadow monster shattering into glowing wisps as stickman stands on sunny green Ghibli hills", "motion_prompt": "dark smoke explodes into fading golden sparks, camera glides out to lush breezy hills"},
+                ],
+                "music_prompt": "tense cinematic Studio Ghibli orchestral strings building to triumphant emotional piano",
+                "youtube_title": "इस पुराने मंदिर का दरवाज़ा कभी मत खोलना! 😱 #Shorts",
+                "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #Ghibli #Stickman #ViralHindi",
+                "youtube_tags": ["shorts", "hindi story", "animated story", "ghibli stickman", "horror mystery", "viral hindi", "kahani", "anime hindi", "short story", "trending"],
+            }
+        return "Studio Ghibli watercolor forest, hand-drawn 2D stickman running fast, floating glowing spores, dynamic camera"
+
+
+class APISafeguardManager:
+    def __init__(self):
+        self.claude_key = os.getenv("CLAUDE_API_KEY", "")
+        self.poll_key = os.getenv("POLLINATIONS_API_KEY", "")
+        self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+
+        if not self.poll_key:
+            raise ValueError("CRITICAL: POLLINATIONS_API_KEY is missing in .env or GitHub Secrets.")
+
+        self.prefs = {
+            "text": parse_env_list("POLLINATIONS_TEXT_MODELS", "openai,claude,gemini"),
+            "image": parse_env_list("POLLINATIONS_IMAGE_MODELS", "black-forest-labs/flux.1-schnell,tongyi-mai/z-image-turbo,flux"),
+            "video": parse_env_list("POLLINATIONS_VIDEO_MODELS", "wan-fast,wan,seedance-pro,seedance-2.0,veo"),
+            "music": parse_env_list("POLLINATIONS_MUSIC_MODELS", "elevenmusic,music"),
+            "embeddings": parse_env_list("POLLINATIONS_EMBEDDING_MODELS", "openai/text-embedding-3-small"),
+            "3d": parse_env_list("POLLINATIONS_3D_MODELS", "microsoft/trellis-2"),
+        }
+
+        self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
+        self.hindi_rate = os.getenv("HINDI_VOICE_RATE", "+10%")
+        self.hindi_pitch = os.getenv("HINDI_VOICE_PITCH", "+2Hz")
+        self.min_duration = float(os.getenv("MIN_VIDEO_DURATION", "57"))
+        self.max_duration = float(os.getenv("MAX_VIDEO_DURATION", "64"))
+        self.target_scenes = int(os.getenv("TARGET_SCENE_COUNT", "11"))
+
+        self.poll = PollinationsHub(self.poll_key)
+        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.poll, self.prefs["text"])
+
+    def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
+        for attempt in range(retries):
+            try:
+                return func(**kwargs)
+            except Exception as e:
+                print(f"[Warning] {step_name} failed (Attempt {attempt + 1}/{retries}): {e}")
+                if attempt < retries - 1:
+                    time.sleep(2 ** attempt)
+                    kwargs["context"] = self.healer.fix_error(
+                        step_name,
+                        data_context,
+                        str(e),
+                        expect_json=expect_json,
+                        target_scenes=self.target_scenes,
+                    )
+                else:
+                    raise
+
+
+class PeakTrendCrawler:
+    """
+    Multi-source peak viral crawler:
+    1. Live Google Trends India & Global RSS (/trending/rss) weighted by approx_traffic
+    2. Google News India RSS (Top Stories, Science, Technology)
+    3. Reddit India & Global viral hubs scored by upvote velocity
+    4. Deduplication memory (used_topics.json) + Pollinations Embeddings + Claude viral selector
+    """
+
+    NICHE_ANCHOR = (
+        "mind-blowing mystery, viral Indian pop culture twist, shocking science discovery, "
+        "survival adventure, AI drama, or bizarre real-life curiosity perfect for an animated story"
+    )
+
+    @staticmethod
+    def _load_used_topics() -> set[str]:
+        if not os.path.exists(USED_TOPICS_FILE):
+            return set()
+        try:
+            with open(USED_TOPICS_FILE, "r", encoding="utf-8") as f:
+                return set(json.load(f))
+        except Exception:
+            return set()
+
+    @staticmethod
+    def _save_used_topic(topic: str):
+        used = list(PeakTrendCrawler._load_used_topics())
+        used.append(topic.lower().strip())
+        with open(USED_TOPICS_FILE, "w", encoding="utf-8") as f:
+            json.dump(used[-100:], f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _parse_traffic(traffic_str: str) -> float:
+        digits = re.sub(r"[^\d]", "", traffic_str or "")
+        return float(digits) if digits else 100.0
+
+    @staticmethod
+    def _fetch_google_trends(geos=("IN", "US")) -> list[dict]:
+        candidates = []
+        ns = {"ht": "https://trends.google.com/trending/rss"}
+        for geo in geos:
+            try:
+                r = requests.get(
+                    "https://trends.google.com/trending/rss",
+                    params={"geo": geo},
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=15,
+                )
+                r.raise_for_status()
+                root = ET.fromstring(r.content)
+                for item in root.findall(".//item")[:10]:
+                    title_el = item.find("title")
+                    if title_el is None or not title_el.text:
+                        continue
+                    title = title_el.text.strip()
+                    traffic_el = item.find("ht:approx_traffic", ns)
+                    traffic = PeakTrendCrawler._parse_traffic(
+                        traffic_el.text if traffic_el is not None else "500"
+                    )
+                    news_el = item.find(".//ht:news_item_title", ns)
+                    context = news_el.text.strip() if (news_el is not None and news_el.text) else ""
+                    geo_boost = 1.4 if geo == "IN" else 1.0
+                    score = math.log10(traffic + 10.0) * 25.0 * geo_boost
+                    candidates.append(
+                        {
+                            "title": f"{title} — {context}" if context else title,
+                            "source": f"GoogleTrends-{geo}",
+                            "base_score": score,
+                        }
+                    )
+            except Exception as e:
+                print(f"[Crawler] Google Trends ({geo}) warning: {e}")
+        return candidates
+
+    @staticmethod
+    def _fetch_google_news_india() -> list[dict]:
+        feeds = [
+            "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
+            "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=en-IN&gl=IN&ceid=IN:en",
+            "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
+        ]
+        candidates = []
+        for url in feeds:
+            try:
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+                r.raise_for_status()
+                root = ET.fromstring(r.content)
+                for idx, item in enumerate(root.findall(".//item")[:6]):
+                    title_el = item.find("title")
+                    if title_el is not None and title_el.text:
+                        clean_title = title_el.text.split(" - ")[0].strip()
+                        candidates.append(
+                            {
+                                "title": clean_title,
+                                "source": "GoogleNews-IN",
+                                "base_score": 65.0 - idx * 4.0,
+                            }
+                        )
+            except Exception:
+                continue
+        return candidates
+
+    @staticmethod
+    def _fetch_reddit_velocity() -> list[dict]:
+        subreddits = [
+            ("indiasocial", 1.3),
+            ("india", 1.2),
+            ("Damnthatsinteresting", 1.25),
+            ("todayilearned", 1.2),
+            ("AskReddit", 1.15),
+            ("UnresolvedMysteries", 1.3),
+        ]
+        candidates = []
+        now = datetime.now(timezone.utc).timestamp()
+        headers = {"User-Agent": "PeakHindiGhibliBot/3.0"}
+        for sub, boost in subreddits:
+            try:
+                r = requests.get(
+                    f"https://www.reddit.com/r/{sub}/hot.json?limit=5",
+                    headers=headers,
+                    timeout=12,
+                )
+                r.raise_for_status()
+                for post in r.json()["data"]["children"]:
+                    d = post["data"]
+                    if d.get("stickied") or d.get("over_18"):
+                        continue
+                    title = d.get("title", "").strip()
+                    ups = max(1, int(d.get("ups", 1)))
+                    age_hrs = max(0.5, (now - float(d.get("created_utc", now))) / 3600.0)
+                    velocity = ups / age_hrs
+                    score = math.log10(velocity + 10.0) * 30.0 * boost
+                    candidates.append(
+                        {"title": title, "source": f"r/{sub}", "base_score": score}
+                    )
+            except Exception:
+                continue
+        return candidates
+
+    @staticmethod
+    def get_best_viral_topic(sg: APISafeguardManager) -> str:
+        print("[Crawler] Running Peak Multi-Source Viral Scan (India + Global)...")
+        used = PeakTrendCrawler._load_used_topics()
+
+        raw_pool = (
+            PeakTrendCrawler._fetch_google_trends(("IN", "US"))
+            + PeakTrendCrawler._fetch_google_news_india()
+            + PeakTrendCrawler._fetch_reddit_velocity()
+        )
+
+        seen = set()
+        pool = []
+        for item in raw_pool:
+            key = item["title"].lower().strip()
+            if len(key) < 12 or key in seen or key in used:
+                continue
+            seen.add(key)
+            pool.append(item)
+
+        if not pool:
+            return "एक रहस्यमयी गहरा समुद्र जहाँ इंसान आज तक नहीं पहुँच पाया"
+
+        pool.sort(key=lambda x: x["base_score"], reverse=True)
+        top_pool = pool[:18]
+
+        titles = [item["title"] for item in top_pool]
+        vectors = sg.poll.embed_texts([PeakTrendCrawler.NICHE_ANCHOR] + titles, sg.prefs["embeddings"])
+        if vectors:
+            anchor = np.array(vectors[0])
+            for idx, vec in enumerate(vectors[1:]):
+                v = np.array(vec)
+                sim = float(np.dot(anchor, v) / ((np.linalg.norm(anchor) * np.linalg.norm(v)) + 1e-9))
+                top_pool[idx]["final_score"] = top_pool[idx]["base_score"] * (0.6 + max(0.0, sim))
+        else:
+            for item in top_pool:
+                item["final_score"] = item["base_score"]
+
+        top_pool.sort(key=lambda x: x["final_score"], reverse=True)
+        shortlist = top_pool[:8]
+
+        shortlist_text = "\n".join(
+            f"{i + 1}. [{c['source']}] {c['title']}" for i, c in enumerate(shortlist)
+        )
+        selector_prompt = (
+            "Pick the SINGLE best topic below to turn into a viral 60-second Hindi Studio Ghibli "
+            "stickman storytelling Short (avoid dry politics or boring sports scores; prioritize "
+            "curiosity, shock, mystery, psychology, science, survival, or gripping human stories).\n"
+            f"Topics:\n{shortlist_text}\n"
+            'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short compelling Hindi story angle"}'
+        )
+
+        chosen_title = shortlist[0]["title"]
+        chosen_angle = chosen_title
+        try:
+            if sg.claude_key:
+                client = anthropic.Anthropic(api_key=sg.claude_key)
+                res = client.messages.create(
+                    model=sg.claude_model,
+                    max_tokens=250,
+                    messages=[{"role": "user", "content": selector_prompt}],
+                )
+                picked = clean_json_response(res.content[0].text)
+            else:
+                picked = sg.poll.chat_json(
+                    "You are a viral Hindi YouTube Shorts producer.", selector_prompt, sg.prefs["text"]
+                )
+
+            idx = max(0, min(len(shortlist) - 1, int(picked.get("chosen_index", 1)) - 1))
+            chosen_title = shortlist[idx]["title"]
+            chosen_angle = picked.get("viral_hindi_angle") or chosen_title
+            print(f"[Crawler] Peak Winner [{shortlist[idx]['source']}]: {chosen_title}")
+            print(f"[Crawler] Viral Angle: {chosen_angle}")
+        except Exception as e:
+            print(f"[Crawler] Selector fallback ({e}): using top ranked trend.")
+
+        PeakTrendCrawler._save_used_topic(chosen_title)
+        return f"{chosen_title} | Angle: {chosen_angle}"
+
+
+class IntelligenceCore:
+    def __init__(self, sg: APISafeguardManager):
+        self.sg = sg
+        self.claude = anthropic.Anthropic(api_key=sg.claude_key) if sg.claude_key else None
+
+    def draft_hindi_viral(self, topic: str, context=None) -> dict:
+        if isinstance(context, dict) and "script" in context and "scenes" in context:
+            return context
+
+        n_scenes = self.sg.target_scenes
+        prompt = f"""
+You are India's #1 viral YouTube Shorts storyteller (50M+ views style).
+Create an ADDICTIVE, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
+TOPIC: {topic}
+
+STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
+1. Language: Natural spoken conversational Hindi written in Devanagari script (use natural everyday words like लोग, टाइम, शॉक, सीक्रेट rather than heavy textbook Hindi). NO emojis, NO hashtags, NO stage directions like [Pause] or [Music].
+2. Length: STRICTLY 165 to 185 Hindi words so the narration lasts right around 60 seconds (between 57 and 63 seconds).
+3. Hook (First 2 seconds): Start with a ruthless curiosity pattern-interrupt (e.g., "रुक जाओ! ...", "99% लोगों को ये सच कभी पता नहीं चलता...", "सिर्फ 3 सेकंड में सब बदल गया...").
+4. Retention Pacing: Short punchy sentences. Build 3 escalating twists ("लेकिन तभी...", "मगर असली ट्विस्ट अभी बाकी था...", "पर जो अंत में हुआ वो किसी ने नहीं सोचा था...").
+5. Ending: Deliver a jaw-dropping payoff and seamless loop line back to the hook.
+
+STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
+Each scene object MUST have:
+- "image_prompt": Vivid Studio Ghibli watercolor landscape + expressive hand-drawn 2D stickman protagonist with backpack, vertical 9:16 composition.
+- "motion_prompt": Explicit physical movement INSIDE the frame (stickman running/jumping/looking back, swirling smoke, swaying trees, glowing particles, dynamic camera push/tracking shot). NEVER describe a static scene.
+
+YOUTUBE METADATA RULES:
+- "youtube_title": Punchy curiosity-gap Hindi/Hinglish title under 85 characters ending with #Shorts
+- "youtube_description": 2-line Hindi hook + 5 viral hashtags (#Shorts #HindiStory #Ghibli #Stickman #ViralHindi)
+- "youtube_tags": Array of 10 Hindi & English Shorts keywords
+
+Return ONLY raw JSON with keys:
+"script", "scenes", "music_prompt", "youtube_title", "youtube_description", "youtube_tags"
+"""
+        if self.claude:
+            print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
+            res = self.claude.messages.create(
+                model=self.sg.claude_model,
+                max_tokens=2200,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return clean_json_response(res.content[0].text)
+
+        return self.sg.poll.chat_json(
+            "You are India's top viral Hindi YouTube Shorts storyteller.", prompt, self.sg.prefs["text"]
+        )
+
+    def enrich_cinematics(self, data: dict, context=None) -> dict:
+        payload_data = context if isinstance(context, dict) else data
+        n_scenes = self.sg.target_scenes
+        print("[Tier 2] Pollinations Text sharpening 1-min Hindi hook & I2V motion prompts...")
+        system_prompt = (
+            "You are a viral Hindi retention editor and Ghibli animation director. "
+            "1) Make the Devanagari Hindi 'script' even more addictive, dramatic, and rhythmic—keep it strictly "
+            "between 165 and 185 Hindi words so it runs ~60 seconds (plain Devanagari text, zero emojis or brackets). "
+            f"2) Ensure 'scenes' has {n_scenes} items and make every 'motion_prompt' hyper-kinetic so AI video models "
+            "produce unmistakable subject motion (running limbs, fluttering clothes, swirling mist, falling debris, fast camera tracking). "
+            "3) Sharpen 'youtube_title' (under 85 chars + #Shorts), 'youtube_description', and 'youtube_tags' for maximum CTR. "
+            "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
+            "'youtube_title', 'youtube_description', 'youtube_tags'."
+        )
+        return self.sg.poll.chat_json(
+            system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
+        )
+
+
+class MediaEngine:
+    @staticmethod
+    async def generate_hindi_voiceover(
+        script: str, sg: APISafeguardManager, audio_out: str = "audio_hi.mp3"
+    ) -> tuple[str, list[tuple[float, float]]]:
+        print(f"[Voice] Synthesizing energetic Hindi narration ({sg.hindi_voice}, rate={sg.hindi_rate})...")
+        communicate = edge_tts.Communicate(
+            text=script,
+            voice=sg.hindi_voice,
+            rate=sg.hindi_rate,
+            pitch=sg.hindi_pitch,
+            boundary="WordBoundary",
+        )
+        submaker = edge_tts.SubMaker()
+        with open(audio_out, "wb") as f:
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    f.write(chunk["data"])
+                elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                    submaker.feed(chunk)
+
+        srt_text = submaker.get_srt()
+        with open("subs_hi.srt", "w", encoding="utf-8") as f:
+            f.write(srt_text)
+
+        pattern = r"(\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})"
+        times = []
+        for start, end in re.findall(pattern, srt_text):
+            def to_sec(ts: str) -> float:
+                h, m, s = ts.replace(",", ".").split(":")
+                return int(h) * 3600 + int(m) * 60 + float(s)
+            times.append((to_sec(start), to_sec(end)))
+        return audio_out, times
+
+    @staticmethod
+    def generate_animated_scene(
+        scene_obj: dict | str,
+        idx: int,
+        sg: APISafeguardManager,
+        use_ai_video: bool = True,
+        context=None,
+    ) -> tuple[str, str]:
+        """Generates a Ghibli stickman keyframe, uploads it, and animates it via Pollinations I2V."""
+        if isinstance(context, str):
+            img_prompt = context
+            mot_prompt = f"dynamic action motion, {context}, smooth camera movement, floating particles"
+        elif isinstance(scene_obj, dict):
+            img_prompt = scene_obj.get("image_prompt", "stickman explorer in mossy forest")
+            mot_prompt = scene_obj.get("motion_prompt", f"active character movement, {img_prompt}")
+        else:
+            img_prompt = str(scene_obj)
+            mot_prompt = f"active character movement, {img_prompt}"
+
+        styled_img = (
+            f"Studio Ghibli watercolor anime art, vibrant cinematic lighting, high-contrast hand-drawn 2D "
+            f"stickman character wearing a small backpack, full vertical frame 9:16, {img_prompt}"
+        )
+        styled_motion = (
+            f"Studio Ghibli 2D anime animation, continuous fluid motion, {mot_prompt}, "
+            f"animated stickman character moving naturally, wind and glowing dust in motion, vertical 9:16"
+        )
+
+        img_path = sg.poll.generate_image(styled_img, f"scene_{idx}.jpg", sg.prefs["image"])
+
+        if use_ai_video:
+            ref_url = sg.poll.upload_media(img_path)
+            vid_path = sg.poll.generate_video(
+                styled_motion,
+                f"scene_{idx}.mp4",
+                sg.prefs["video"],
+                duration=5,
+                reference_image_url=ref_url,
+            )
+            if vid_path:
+                return ("video", vid_path)
+            print(f"[Media] Scene {idx} falling back to dynamic motion-pan + particles image.")
+
+        return ("image", img_path)
+
+
+class Assembler:
+    @staticmethod
+    def _cover_fit(clip, target_size=CANVAS_SIZE, overscan: float = 1.0):
+        """Scales ANY image or video to 100% fill 1080x1920 with zero black bars."""
+        tw = int(target_size[0] * overscan)
+        th = int(target_size[1] * overscan)
+        scale = max(tw / clip.w, th / clip.h)
+        resized = clip.resize(scale)
+        return vfx.crop(
+            resized,
+            width=tw,
+            height=th,
+            x_center=resized.w / 2,
+            y_center=resized.h / 2,
+        )
+
+    @staticmethod
+    def _add_living_particles(clip, seed: int = 42):
+        """Adds drifting golden Ghibli fireflies so fallback image scenes stay alive."""
+        rng = np.random.default_rng(seed)
+        num_p = 28
+        px = rng.uniform(0, CANVAS_SIZE[0], num_p)
+        py = rng.uniform(0, CANVAS_SIZE[1], num_p)
+        vx = rng.uniform(-35, 35, num_p)
+        vy = rng.uniform(-90, -25, num_p)
+        radii = rng.integers(3, 7, num_p)
+        phases = rng.uniform(0, 6.28, num_p)
+
+        def draw_particles(get_frame, t):
+            frame = get_frame(t).copy()
+            h, w, _ = frame.shape
+            for i in range(num_p):
+                x = int((px[i] + vx[i] * t + 18 * math.sin(t * 2.0 + phases[i])) % w)
+                y = int((py[i] + vy[i] * t) % h)
+                r = int(radii[i])
+                glow = 0.55 + 0.45 * math.sin(t * 4.0 + phases[i])
+                y0, y1 = max(0, y - r), min(h, y + r)
+                x0, x1 = max(0, x - r), min(w, x + r)
+                patch = frame[y0:y1, x0:x1].astype(np.float32)
+                color = np.array([255.0, 235.0, 150.0], dtype=np.float32)
+                frame[y0:y1, x0:x1] = np.clip(
+                    patch * (1.0 - 0.55 * glow) + color * (0.55 * glow), 0, 255
+                ).astype(np.uint8)
+            return frame
+
+        return clip.fl(draw_particles)
+
+    @staticmethod
+    def _build_animated_image_scene(img_path: str, scene_dur: float, idx: int):
+        overscan = 1.22
+        fitted = Assembler._cover_fit(ImageClip(img_path).set_duration(scene_dur), CANVAS_SIZE, overscan=overscan)
+
+        max_dx = int((fitted.w - CANVAS_SIZE[0]) / 2)
+        max_dy = int((fitted.h - CANVAS_SIZE[1]) / 2)
+        direction = 1 if idx % 2 == 0 else -1
+
+        def dynamic_pan(t):
+            progress = t / max(0.01, scene_dur)
+            x = -max_dx + int(direction * max_dx * (progress - 0.5) * 1.6)
+            y = -max_dy + int(math.sin(t * 1.8 + idx) * (max_dy * 0.45))
+            x = max(-2 * max_dx, min(0, x))
+            y = max(-2 * max_dy, min(0, y))
+            return (x, y)
+
+        moving = CompositeVideoClip([fitted.set_position(dynamic_pan)], size=CANVAS_SIZE).set_duration(scene_dur)
+        intro_len = min(0.4, scene_dur / 3)
+        bw_intro = moving.fx(vfx.blackwhite).set_duration(intro_len)
+        color_full = moving.crossfadein(intro_len)
+        layered = CompositeVideoClip([bw_intro, color_full], size=CANVAS_SIZE).set_duration(scene_dur)
+        return Assembler._add_living_particles(layered, seed=100 + idx)
+
+    @staticmethod
+    def _build_video_scene(vid_path: str, scene_dur: float):
+        clip = VideoFileClip(vid_path).without_audio()
+        if clip.duration < scene_dur:
+            clip = clip.fx(vfx.loop, duration=scene_dur)
+        else:
+            clip = clip.subclip(0, scene_dur)
+        return Assembler._cover_fit(clip, CANVAS_SIZE, overscan=1.0).set_duration(scene_dur)
+
+    @staticmethod
+    def render(
+        audio_path: str,
+        scene_assets: list[tuple[str, str]],
+        music_path: str | None = None,
+        output_path: str = "final_hindi_short.mp4",
+    ):
+        print(f"[Assembler] Stitching {len(scene_assets)} moving scenes into 1080x1920 vertical video...")
+        voice = AudioFileClip(audio_path)
+        overlap = 0.25 if len(scene_assets) > 1 else 0.0
+        # Compensate for crossfade overlap so final video duration matches voiceover exactly
+        scene_dur = (voice.duration + (len(scene_assets) - 1) * overlap) / len(scene_assets)
+        print(f"[Assembler] Target Duration: {voice.duration:.2f}s ({scene_dur:.2f}s per scene)")
+
+        clips = []
+        for i, (kind, path) in enumerate(scene_assets):
+            if kind == "video":
+                c = Assembler._build_video_scene(path, scene_dur)
+            else:
+                c = Assembler._build_animated_image_scene(path, scene_dur, i)
+            if i > 0 and overlap > 0:
+                c = c.crossfadein(overlap)
+            clips.append(c)
+
+        final_audio = voice
+        bgm = None
+        if music_path and os.path.exists(music_path):
+            try:
+                bgm = AudioFileClip(music_path)
+                bgm = afx.audio_loop(bgm, duration=voice.duration).volumex(0.14)
+                final_audio = CompositeAudioClip([voice, bgm])
+                print("[Assembler] Mixed background music at 14% volume under Hindi narration.")
+            except Exception as e:
+                print(f"[Assembler] Skipping music mix: {e}")
+
+        final_video = concatenate_videoclips(clips, method="compose", padding=-overlap).set_audio(final_audio)
+        final_video.write_videofile(
+            output_path,
+            fps=30,
+            codec="libx264",
+            audio_codec="aac",
+            threads=4,
+            preset="ultrafast",
+        )
+        final_video.close()
+        voice.close()
+        if bgm:
+            bgm.close()
+        for c in clips:
+            c.close()
+        print(f"[Done] Saved 1-minute moving Hindi Short to: {output_path}")
+
+
+def save_youtube_metadata(enriched: dict, topic: str):
+    title = str(enriched.get("youtube_title") or f"{topic[:75]} #Shorts").strip()
+    if "#shorts" not in title.lower():
+        title = f"{title[:90]} #Shorts"
+    meta = {
+        "youtube_title": title[:100],
+        "youtube_description": str(
+            enriched.get(
+                "youtube_description",
+                "रोमांचक हिंदी एनिमेटेड कहानी। वीडियो पसंद आए तो Subscribe करें!\n\n#Shorts #HindiStory #Ghibli #Stickman #ViralHindi",
+            )
+        ),
+        "youtube_tags": enriched.get(
+            "youtube_tags",
+            ["shorts", "hindi story", "animated story", "ghibli stickman", "viral hindi", "trending"],
+        ),
+    }
+    with open(META_OUTPUT_FILE, "w", encoding="utf-8") as mf:
+        json.dump(meta, mf, ensure_ascii=False, indent=2)
+    print(f"[Meta] Saved YouTube metadata -> {META_OUTPUT_FILE} | Title: {meta['youtube_title']}")
+
+
+async def main():
+    parser = argparse.ArgumentParser(description="1-Min Peak Hindi Moving Ghibli Stickman Engine")
+    parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
+    parser.add_argument(
+        "--profile",
+        choices=["full-video", "hybrid", "budget"],
+        default="full-video",
+        help="full-video = I2V AI video on every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
+    )
+    parser.add_argument("--export-3d", action="store_true", help="Also generate a 3D .glb asset")
+    parser.add_argument("--list-models", action="store_true", help="Print live Pollinations models and exit")
+    args = parser.parse_args()
+
+    sg = APISafeguardManager()
+    sg.poll.check_balance()
+
+    if args.list_models:
+        print(json.dumps(sg.poll.catalog, indent=2))
+        return
+
+    brain = IntelligenceCore(sg)
+
+    # 1. Peak Viral Trend Crawler (India + Global)
+    topic = args.prompt if args.prompt else PeakTrendCrawler.get_best_viral_topic(sg)
+
+    # 2. Addictive 1-Minute Hindi Script Drafting + Enrichment
+    base = sg.safe_call(brain.draft_hindi_viral, "Tier-1 Hindi Script", topic, expect_json=True, topic=topic)
+    enriched = sg.safe_call(brain.enrich_cinematics, "Tier-2 Cinematic Enrichment", base, expect_json=True, data=base)
+
+    # 3. Synthesize Hindi Voiceover + Calibrate to ~1 Minute (57–64s)
+    audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
+    for attempt in range(2):
+        probe_audio = AudioFileClip(audio_file)
+        dur = probe_audio.duration
+        probe_audio.close()
+        print(f"[Duration Check] Pass {attempt + 1}: {dur:.2f}s (window: {sg.min_duration:.0f}-{sg.max_duration:.0f}s)")
+        if sg.min_duration <= dur <= sg.max_duration:
+            break
+        enriched = sg.healer.calibrate_hindi_duration(
+            enriched, dur, sg.min_duration, sg.max_duration, sg.target_scenes
+        )
+        audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
+
+    # 4. Save YouTube Metadata for youtube_uploader.py
+    save_youtube_metadata(enriched, topic)
+
+    # 5. Background Score via Pollinations Music
+    music_prompt = enriched.get("music_prompt", "cinematic Studio Ghibli suspense to emotional piano instrumental")
+    music_file = sg.poll.generate_music(music_prompt, "bgm.mp3", sg.prefs["music"])
+
+    # 6. Generate Moving Scenes (Pollinations I2V / T2V)
+    assets = []
+    scenes = enriched.get("scenes", [])
+    for i, scene_obj in enumerate(scenes):
+        if args.profile == "full-video":
+            use_video = True
+        elif args.profile == "hybrid":
+            use_video = i < 4
+        else:
+            use_video = False
+
+        asset = sg.safe_call(
+            MediaEngine.generate_animated_scene,
+            f"Scene {i + 1} Animation",
+            scene_obj,
+            expect_json=False,
+            scene_obj=scene_obj,
+            idx=i + 1,
+            sg=sg,
+            use_ai_video=use_video,
+        )
+        assets.append(asset)
+
+    # 7. Optional 3D Export
+    if args.export_3d and scenes:
+        first_prompt = scenes[0].get("image_prompt", str(scenes[0])) if isinstance(scenes[0], dict) else str(scenes[0])
+        sg.poll.generate_3d_asset(
+            f"2D stickman explorer wearing backpack, {first_prompt}", "character.glb", sg.prefs["3d"]
+        )
+
+    # 8. Assemble Exact 1-Minute 1080x1920 Moving Short
+    if assets:
+        Assembler.render(audio_file, assets, music_path=music_file, output_path="final_hindi_short.mp4")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

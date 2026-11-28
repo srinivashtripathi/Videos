@@ -1,0 +1,56 @@
+name: Autonomous All-Pollinations Ghibli Pipeline
+
+on:
+  schedule:
+    - cron: '0 8,20 * * *'
+  workflow_dispatch:
+    inputs:
+      custom_prompt:
+        description: 'Optional custom topic (blank = Autopilot crawler)'
+        required: false
+        default: ''
+      profile:
+        description: 'Pollinations modality profile'
+        type: choice
+        default: hybrid
+        options:
+          - hybrid
+          - full-video
+          - budget
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg imagemagick
+
+      - name: Install Python Packages
+        run: pip install -r requirements.txt
+
+      - name: Execute All-Pollinations Engine
+        env:
+          CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+        run: |
+          PROFILE="${{ github.event.inputs.profile || 'hybrid' }}"
+          if [ -n "${{ github.event.inputs.custom_prompt }}" ]; then
+            python engine.py --profile "$PROFILE" --prompt "${{ github.event.inputs.custom_prompt }}"
+          else
+            python engine.py --profile "$PROFILE"
+          fi
+
+      - name: Upload Rendered Short
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghibli-stickman-short
+          path: final.mp4
