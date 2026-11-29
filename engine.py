@@ -43,6 +43,19 @@ def clean_json_response(raw_text: str) -> dict:
     return json.loads(cleaned)
 
 
+def anthropic_response_text(response) -> str:
+    text_blocks = [
+        block.text.strip()
+        for block in response.content
+        if getattr(block, "type", None) == "text"
+        and isinstance(getattr(block, "text", None), str)
+        and block.text.strip()
+    ]
+    if not text_blocks:
+        raise ValueError("Claude response did not contain a text block.")
+    return "\n".join(text_blocks)
+
+
 def parse_env_list(var_name: str, default: str) -> list[str]:
     raw = os.getenv(var_name, default)
     return [item.strip() for item in raw.split(",") if item.strip()]
@@ -317,7 +330,7 @@ class ClaudeHealer:
                     max_tokens=2200,
                     messages=[{"role": "user", "content": prompt}],
                 )
-                return clean_json_response(res.content[0].text)
+                return clean_json_response(anthropic_response_text(res))
             except Exception as e:
                 print(f"[Healer] Claude calibrate failed ({e}); trying Pollinations Text...")
         return self.poll_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
@@ -344,7 +357,7 @@ class ClaudeHealer:
                     max_tokens=2200,
                     messages=[{"role": "user", "content": prompt}],
                 )
-                text = res.content[0].text.strip()
+                text = anthropic_response_text(res)
                 return clean_json_response(text) if expect_json else text
             except Exception as e:
                 print(f"[Healer] Direct Claude failed ({e}); using Pollinations Text...")
@@ -640,7 +653,7 @@ class PeakTrendCrawler:
                     max_tokens=250,
                     messages=[{"role": "user", "content": selector_prompt}],
                 )
-                picked = clean_json_response(res.content[0].text)
+                picked = clean_json_response(anthropic_response_text(res))
             else:
                 picked = sg.poll.chat_json(
                     "You are a viral Hindi YouTube Shorts producer.", selector_prompt, sg.prefs["text"]
@@ -704,7 +717,7 @@ Return ONLY raw JSON with keys:
                 max_tokens=2200,
                 messages=[{"role": "user", "content": prompt}],
             )
-            return clean_json_response(res.content[0].text)
+            return clean_json_response(anthropic_response_text(res))
 
         return self.sg.poll.chat_json(
             "You are India's top viral Hindi YouTube Shorts storyteller.", prompt, self.sg.prefs["text"]
@@ -738,21 +751,54 @@ class MediaEngine:
     async def generate_hindi_voiceover(
         script: str, sg: APISafeguardManager, audio_out: str = "audio_hi.mp3"
     ) -> tuple[str, list[tuple[float, float]]]:
-        print(f"[Voice] Synthesizing energetic Hindi narration ({sg.hindi_voice}, rate={sg.hindi_rate})...")
-        communicate = edge_tts.Communicate(
-            text=script,
-            voice=sg.hindi_voice,
-            rate=sg.hindi_rate,
-            pitch=sg.hindi_pitch,
-            boundary="WordBoundary",
-        )
-        submaker = edge_tts.SubMaker()
-        with open(audio_out, "wb") as f:
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    f.write(chunk["data"])
-                elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-                    submaker.feed(chunk)
+        voices = list(dict.fromkeys((sg.hindi_voice, "hi-IN-SwaraNeural")))
+        audio_temp = f"{audio_out}.part"
+        last_error = None
+
+        for voice in voices:
+            for attempt in range(2):
+                print(
+                    f"[Voice] Synthesizing Hindi narration ({voice}, rate={sg.hindi_rate}, "
+                    f"attempt {attempt + 1}/2)..."
+                )
+                submaker = edge_tts.SubMaker()
+                try:
+                    communicate = edge_tts.Communicate(
+                        text=script,
+                        voice=voice,
+                        rate=sg.hindi_rate,
+                        pitch=sg.hindi_pitch,
+                        boundary="WordBoundary",
+                    )
+                    received_audio = False
+                    with open(audio_temp, "wb") as audio_file:
+                        async for chunk in communicate.stream():
+                            if chunk["type"] == "audio":
+                                audio_file.write(chunk["data"])
+                                received_audio = True
+                            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                                submaker.feed(chunk)
+
+                    if not received_audio:
+                        raise RuntimeError(f"Edge TTS returned no audio for voice {voice}.")
+                    os.replace(audio_temp, audio_out)
+                    break
+                except Exception as error:
+                    last_error = error
+                    print(f"[Voice] {voice} synthesis failed: {error}")
+                    if attempt == 0:
+                        await asyncio.sleep(1)
+                finally:
+                    if os.path.exists(audio_temp):
+                        os.remove(audio_temp)
+            else:
+                continue
+            break
+        else:
+            raise RuntimeError(
+                f"Hindi voice synthesis failed for configured voice and fallback "
+                f"({', '.join(voices)})."
+            ) from last_error
 
         srt_text = submaker.get_srt()
         with open("subs_hi.srt", "w", encoding="utf-8") as f:
@@ -1002,13 +1048,18 @@ async def main():
 
     # 3. Synthesize Hindi Voiceover + Calibrate to ~1 Minute (57–64s)
     audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
-    for attempt in range(2):
+    for attempt in range(3):
         probe_audio = AudioFileClip(audio_file)
         dur = probe_audio.duration
         probe_audio.close()
         print(f"[Duration Check] Pass {attempt + 1}: {dur:.2f}s (window: {sg.min_duration:.0f}-{sg.max_duration:.0f}s)")
         if sg.min_duration <= dur <= sg.max_duration:
             break
+        if attempt == 2:
+            raise RuntimeError(
+                f"Voiceover duration {dur:.2f}s is still outside the required "
+                f"{sg.min_duration:.0f}-{sg.max_duration:.0f}s after calibration."
+            )
         enriched = sg.healer.calibrate_hindi_duration(
             enriched, dur, sg.min_duration, sg.max_duration, sg.target_scenes
         )
