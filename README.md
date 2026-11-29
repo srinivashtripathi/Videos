@@ -1,6 +1,6 @@
 # Twice-daily YouTube Shorts
 
-The GitHub Actions workflow in `.github/workflows/autopilot.yml` runs the existing video-generation engine at **08:00 and 20:00 UTC every day**. GitHub Actions cron schedules use UTC. Each generated Short is uploaded to YouTube with **private** visibility; the rendered MP4 is also retained as a workflow artifact.
+The GitHub Actions workflow in `.github/workflows/autopilot.yml` runs the existing video-generation engine at **08:00 and 20:00 UTC every day**. GitHub Actions cron schedules use UTC. Each generated Short is uploaded to YouTube with **public** visibility; the rendered MP4 is also retained as a workflow artifact.
 
 ## Repository setup
 
@@ -22,4 +22,4 @@ python get_refresh_token.py
 
 Save the printed refresh token as `YOUTUBE_REFRESH_TOKEN`; use the matching client ID and secret from the downloaded OAuth configuration for the other two YouTube secrets. Keep all credentials in GitHub Secrets, not in the repository. OAuth consent-screen testing mode can cause refresh tokens to expire; configure the consent screen appropriately for ongoing automation.
 
-Claude drafts the story, then Pollinations Text refines its suspense, pacing, and scene continuity; Pollinations also powers the visual/video generation. Both `CLAUDE_API_KEY` and `POLLINATIONS_API_KEY` are required for a run. You can start a run manually from **Actions → Twice-daily YouTube Shorts → Run workflow**, optionally supplying a custom topic and generation profile. Scheduled runs use the `hybrid` profile and automatically select a topic. Uploads remain private; change the code only if you intentionally want another visibility level.
+Claude drafts the story, then Pollinations Text refines its suspense, pacing, and scene continuity; Pollinations also powers the visual/video generation. Both `CLAUDE_API_KEY` and `POLLINATIONS_API_KEY` are required for a run. You can start a run manually from **Actions → Twice-daily YouTube Shorts → Run workflow**, optionally supplying a custom topic and generation profile. Scheduled runs use the `hybrid` profile and automatically select a topic. To change an already uploaded video's visibility without generating another video, enter its video ID in the `existing_video_id` workflow input. Public visibility takes effect after YouTube finishes processing and any applicable checks.

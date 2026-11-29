@@ -7,12 +7,12 @@ from youtube_uploader import load_metadata, make_video_body
 
 
 class YouTubeUploaderTests(unittest.TestCase):
-    def test_video_body_always_uses_private_visibility(self):
+    def test_video_body_uses_public_visibility(self):
         body = make_video_body(
             {"title": "Short #Shorts", "description": "Description", "tags": ["shorts"]}
         )
 
-        self.assertEqual(body["status"], {"privacyStatus": "private"})
+        self.assertEqual(body["status"], {"privacyStatus": "public"})
         self.assertEqual(body["snippet"]["title"], "Short #Shorts")
 
     def test_load_metadata_normalizes_fields_for_youtube_api(self):
