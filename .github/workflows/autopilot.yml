@@ -10,7 +10,7 @@ on:
         required: false
         default: ''
       profile:
-        description: 'Pollinations modality profile'
+        description: 'Video-motion profile'
         type: choice
         default: full-video
         options:
@@ -52,6 +52,10 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          COMFYUI_BASE_URL: ${{ secrets.COMFYUI_BASE_URL }}
+          COMFYUI_API_KEY: ${{ secrets.COMFYUI_API_KEY }}
+          COMFYUI_WORKFLOW_PATH: ${{ vars.COMFYUI_WORKFLOW_PATH || 'comfyui_ltx_api_workflow.json' }}
+          FAL_KEY: ${{ secrets.FAL_KEY }}
           PROFILE: ${{ github.event.inputs.profile || 'full-video' }}
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
@@ -82,6 +86,6 @@ jobs:
         uses: actions/upload-artifact@v4
         if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
         with:
-          name: ghibli-stickman-short
+          name: story-tellers-short
           path: final_hindi_short.mp4
           if-no-files-found: ignore

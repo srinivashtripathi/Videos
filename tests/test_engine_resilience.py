@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -14,6 +15,22 @@ import engine
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
+    def test_video_generation_uses_video_models_not_text_only_models(self):
+        with (
+            patch.dict(os.environ, {"POLLINATIONS_API_KEY": "test-key"}, clear=True),
+            patch("engine.PollinationsHub", return_value=object()),
+            patch("engine.ClaudeHealer", return_value=object()),
+        ):
+            safeguards = engine.APISafeguardManager()
+
+        self.assertEqual(
+            safeguards.prefs["text"][:2],
+            ["openai/gpt-6-luna", "z-ai/glm-5.3-flash"],
+        )
+        self.assertIn("google/veo-3.1-fast", safeguards.prefs["video"])
+        self.assertNotIn("openai/gpt-6-luna", safeguards.prefs["video"])
+        self.assertNotIn("z-ai/glm-5.3-flash", safeguards.prefs["video"])
+
     def test_topic_classifier_covers_history_science_and_internet_domains(self):
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("NASA reports a new planet"), "science")
@@ -45,6 +62,9 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
                 self.h = height
                 self.closed = False
 
+            def get_frame(self, timestamp):
+                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
+
             def close(self):
                 self.closed = True
 
@@ -75,6 +95,207 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(get.call_count, 2)
             self.assertTrue(rejected_clip.closed)
             self.assertFalse((Path(directory) / "scene.part.mp4").exists())
+
+    def test_video_generation_rejects_motionless_clips(self):
+        clip = SimpleNamespace(
+            duration=5,
+            w=720,
+            h=1280,
+            get_frame=lambda timestamp: engine.np.zeros((64, 64, 3), dtype=engine.np.uint8),
+        )
+
+        with self.assertRaisesRegex(ValueError, "no discernible motion"):
+            engine.validate_video_clip(clip)
+
+    def test_comfyui_ltx_workflow_uploads_keyframe_and_saves_valid_clip(self):
+        class FakeVideoClip:
+            duration = 5
+            w = 720
+            h = 1280
+
+            def get_frame(self, timestamp):
+                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
+
+            def close(self):
+                pass
+
+        class FakeResponse:
+            def __init__(self, *, data=None, content=b""):
+                self.data = data
+                self.content = content
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self.data
+
+        video_bytes = b"v" * 30000
+        with tempfile.TemporaryDirectory() as directory:
+            workflow_path = Path(directory) / "ltx_api.json"
+            workflow_path.write_text(
+                json.dumps(
+                    {
+                        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{PROMPT}}"}},
+                        "2": {"class_type": "LoadImage", "inputs": {"image": "{{IMAGE}}"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            image_path = Path(directory) / "keyframe.jpg"
+            image_path.write_bytes(b"keyframe")
+            output_path = Path(directory) / "scene.mp4"
+            comfy = engine.ComfyUIVideoHub(
+                "https://comfy.example",
+                "test-api-key",
+                str(workflow_path),
+                poll_interval=0,
+            )
+            post_responses = [
+                FakeResponse(data={"name": "keyframe.jpg", "subfolder": ""}),
+                FakeResponse(data={"prompt_id": "job-1"}),
+            ]
+            get_responses = [
+                FakeResponse(
+                    data={
+                        "job-1": {
+                            "status": {"status_str": "success", "completed": True},
+                            "outputs": {
+                                "3": {
+                                    "videos": [
+                                        {
+                                            "filename": "ltx.mp4",
+                                            "subfolder": "video",
+                                            "type": "output",
+                                        }
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                ),
+                FakeResponse(content=video_bytes),
+            ]
+
+            with (
+                patch("engine.requests.post", side_effect=post_responses) as post,
+                patch("engine.requests.get", side_effect=get_responses) as get,
+                patch("engine.VideoFileClip", return_value=FakeVideoClip()),
+            ):
+                result = comfy.generate_video(
+                    "Photorealistic subject moves naturally",
+                    str(image_path),
+                    str(output_path),
+                )
+
+            self.assertEqual(result, str(output_path))
+            self.assertEqual(output_path.read_bytes(), video_bytes)
+            queued_workflow = post.call_args.kwargs["json"]["prompt"]
+            self.assertEqual(queued_workflow["1"]["inputs"]["text"], "Photorealistic subject moves naturally")
+            self.assertEqual(queued_workflow["2"]["inputs"]["image"], "keyframe.jpg")
+            self.assertEqual(get.call_args.kwargs["params"]["filename"], "ltx.mp4")
+            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
+
+    def test_fal_wan_video_submits_polls_and_validates_result(self):
+        class FakeVideoClip:
+            duration = 5
+            w = 720
+            h = 1280
+
+            def get_frame(self, timestamp):
+                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
+
+            def close(self):
+                pass
+
+        class FakeResponse:
+            def __init__(self, *, data=None, content=b""):
+                self.data = data
+                self.content = content
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self.data
+
+        poll = engine.FalVideoHub("test-fal-key", poll_interval=0)
+        video_bytes = b"v" * 30000
+        get_responses = [
+            FakeResponse(data={"status": "COMPLETED"}),
+            FakeResponse(data={"video": {"url": "https://v3.fal.media/files/scene.mp4"}}),
+            FakeResponse(content=video_bytes),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "keyframe.jpg"
+            image_path.write_bytes(b"keyframe")
+            output_path = Path(directory) / "scene.mp4"
+            with (
+                patch("engine.requests.post", return_value=FakeResponse(data={
+                    "status_url": "https://queue.fal.run/request/status",
+                    "response_url": "https://queue.fal.run/request",
+                })) as post,
+                patch("engine.requests.get", side_effect=get_responses),
+                patch("engine.VideoFileClip", return_value=FakeVideoClip()),
+                patch("engine.time.sleep"),
+            ):
+                result = poll.generate_video("A subject moves", str(image_path), str(output_path))
+
+            self.assertEqual(result, str(output_path))
+            self.assertEqual(output_path.read_bytes(), video_bytes)
+            self.assertEqual(post.call_args.kwargs["json"]["num_frames"], 81)
+            self.assertTrue(post.call_args.kwargs["json"]["image_url"].endswith("a2V5ZnJhbWU="))
+            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
+
+    def test_full_video_scene_refuses_still_fallback(self):
+        poll = SimpleNamespace(
+            generate_image=lambda prompt, path, preferred: path,
+            upload_media=lambda path: "https://example.test/keyframe.jpg",
+            generate_video=lambda *args, **kwargs: None,
+        )
+        safeguards = SimpleNamespace(
+            fal=engine.FalVideoHub(""),
+            poll=poll,
+            prefs={"image": [], "video": []},
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Refusing to publish a still-image fallback"):
+            engine.MediaEngine.generate_animated_scene(
+                {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
+                1,
+                safeguards,
+                use_ai_video=True,
+                require_ai_video=True,
+            )
+
+    def test_scene_prefers_configured_comfyui_video_provider(self):
+        poll = SimpleNamespace(
+            generate_image=lambda prompt, path, preferred: path,
+            upload_media=lambda path: self.fail("Pollinations should not run after ComfyUI success"),
+            generate_video=lambda *args, **kwargs: self.fail(
+                "Pollinations video should not run after ComfyUI success"
+            ),
+        )
+        comfy = SimpleNamespace(
+            enabled=True,
+            generate_video=lambda prompt, image_path, out_path: out_path,
+        )
+        safeguards = SimpleNamespace(
+            comfy=comfy,
+            fal=engine.FalVideoHub(""),
+            poll=poll,
+            prefs={"image": [], "video": []},
+        )
+
+        result = engine.MediaEngine.generate_animated_scene(
+            {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
+            1,
+            safeguards,
+            use_ai_video=True,
+            require_ai_video=True,
+        )
+
+        self.assertEqual(result, ("video", "scene_1.mp4"))
 
     def test_image_generation_validates_and_normalizes_image_payload(self):
         image_bytes = BytesIO()
