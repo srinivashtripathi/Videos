@@ -83,7 +83,7 @@ def upload_video(video_path: Path, metadata_path: Path) -> str:
     video_id = response.get("id")
     if not video_id:
         raise RuntimeError("YouTube upload completed without returning a video ID.")
-    print(f"Uploaded private YouTube video: https://www.youtube.com/watch?v={video_id}")
+    print(f"Uploaded public YouTube video: https://www.youtube.com/watch?v={video_id}")
     return video_id
 
 
