@@ -669,21 +669,25 @@ class IntelligenceCore:
 
         n_scenes = self.sg.target_scenes
         prompt = f"""
-You are India's #1 viral YouTube Shorts storyteller (50M+ views style).
-Create an ADDICTIVE, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
+You are an expert Hindi YouTube Shorts thriller storyteller and retention writer.
+Create an original, ADDICTIVE, suspenseful, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
 TOPIC: {topic}
 
 STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 1. Language: Natural spoken conversational Hindi written in Devanagari script (use natural everyday words like लोग, टाइम, शॉक, सीक्रेट rather than heavy textbook Hindi). NO emojis, NO hashtags, NO stage directions like [Pause] or [Music].
 2. Length: STRICTLY 165 to 185 Hindi words so the narration lasts right around 60 seconds (between 57 and 63 seconds).
-3. Hook (First 2 seconds): Start with a ruthless curiosity pattern-interrupt (e.g., "रुक जाओ! ...", "99% लोगों को ये सच कभी पता नहीं चलता...", "सिर्फ 3 सेकंड में सब बदल गया...").
-4. Retention Pacing: Short punchy sentences. Build 3 escalating twists ("लेकिन तभी...", "मगर असली ट्विस्ट अभी बाकी था...", "पर जो अंत में हुआ वो किसी ने नहीं सोचा था...").
-5. Ending: Deliver a jaw-dropping payoff and seamless loop line back to the hook.
+3. First 2 seconds: Open on a specific danger, impossible image, or unanswered question. Make a clear promise of what the viewer will discover; avoid generic greetings and empty clickbait.
+4. Story spine: Quickly establish one relatable protagonist, what they must do, what they could lose, and a ticking clock or immediate threat.
+5. Retention: Use short, punchy spoken sentences. Every few seconds reveal a new clue, obstacle, or consequence. Build at least 3 escalating, logically connected twists; each twist must change what the viewer believes, not just announce "another twist."
+6. Suspense: Hold back the key explanation until the climax. Use concrete sensory details and rising stakes, but keep the plot easy to follow on first listen. Remove filler, repetition, and unrelated subplots.
+7. Payoff and loop: Resolve the central mystery with a surprising but fair reveal that pays off an earlier clue. End with a short line that flows naturally back into the opening hook.
+8. Accuracy: Do not invent real-world facts or present fiction as verified news. When the topic is factual, use only information given in the topic and frame invented story events as fiction.
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Vivid Studio Ghibli watercolor landscape + expressive hand-drawn 2D stickman protagonist with backpack, vertical 9:16 composition.
-- "motion_prompt": Explicit physical movement INSIDE the frame (stickman running/jumping/looking back, swirling smoke, swaying trees, glowing particles, dynamic camera push/tracking shot). NEVER describe a static scene.
+- "image_prompt": Vivid Studio Ghibli watercolor landscape + the same expressive hand-drawn 2D stickman protagonist with backpack and consistent clothing, vertical 9:16 composition.
+- "motion_prompt": Depict the exact story beat in that scene with explicit physical movement (running/jumping/looking back, swirling smoke, falling debris, dynamic camera push/tracking shot). NEVER describe a static scene.
+Scenes must follow the script in order and visually communicate its clues, escalating danger, twists, and payoff. Do not add text, captions, logos, or a new protagonist.
 
 YOUTUBE METADATA RULES:
 - "youtube_title": Punchy curiosity-gap Hindi/Hinglish title under 85 characters ending with #Shorts
@@ -711,12 +715,16 @@ Return ONLY raw JSON with keys:
         n_scenes = self.sg.target_scenes
         print("[Tier 2] Pollinations Text sharpening 1-min Hindi hook & I2V motion prompts...")
         system_prompt = (
-            "You are a viral Hindi retention editor and Ghibli animation director. "
-            "1) Make the Devanagari Hindi 'script' even more addictive, dramatic, and rhythmic—keep it strictly "
-            "between 165 and 185 Hindi words so it runs ~60 seconds (plain Devanagari text, zero emojis or brackets). "
-            f"2) Ensure 'scenes' has {n_scenes} items and make every 'motion_prompt' hyper-kinetic so AI video models "
-            "produce unmistakable subject motion (running limbs, fluttering clothes, swirling mist, falling debris, fast camera tracking). "
-            "3) Sharpen 'youtube_title' (under 85 chars + #Shorts), 'youtube_description', and 'youtube_tags' for maximum CTR. "
+            "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
+            "Preserve the core premise, factual anchors, protagonist, and causal plot. Make the first 2 seconds gripping, "
+            "keep a clear goal and rising stakes, plant clues before twists, and make each reveal logically stronger than "
+            "the last. Remove filler and repetition; make the climax pay off an earlier clue and the final line loop into "
+            "the opening naturally. Do not add unsupported real-world claims. "
+            "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
+            f"Ensure exactly {n_scenes} scenes follow the script in order with the same protagonist and consistent appearance. "
+            "Make every English image_prompt concrete and every motion_prompt visibly kinetic and specific to its story beat; "
+            "avoid static poses, text, captions, and logos. "
+            "Sharpen the curiosity-gap youtube_title (under 85 characters + #Shorts), description, and tags without misleading claims. "
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
@@ -979,6 +987,9 @@ async def main():
     if args.list_models:
         print(json.dumps(sg.poll.catalog, indent=2))
         return
+
+    if not sg.claude_key:
+        raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
 
     brain = IntelligenceCore(sg)
 
