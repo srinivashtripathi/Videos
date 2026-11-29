@@ -1,9 +1,17 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from youtube_uploader import load_metadata, make_video_body
+from youtube_uploader import (
+    YOUTUBE_SCOPES,
+    credentials_from_environment,
+    load_metadata,
+    make_video_body,
+    publish_video,
+)
 
 
 class YouTubeUploaderTests(unittest.TestCase):
@@ -14,6 +22,31 @@ class YouTubeUploaderTests(unittest.TestCase):
 
         self.assertEqual(body["status"], {"privacyStatus": "public"})
         self.assertEqual(body["snippet"]["title"], "Short #Shorts")
+
+    def test_credentials_include_scope_for_changing_existing_video_privacy(self):
+        with patch.dict(
+            os.environ,
+            {
+                "YOUTUBE_CLIENT_ID": "client-id",
+                "YOUTUBE_CLIENT_SECRET": "client-secret",
+                "YOUTUBE_REFRESH_TOKEN": "refresh-token",
+            },
+        ):
+            credentials = credentials_from_environment()
+
+        self.assertEqual(tuple(credentials.scopes), YOUTUBE_SCOPES)
+
+    def test_publish_video_updates_only_status_to_public(self):
+        with (
+            patch("youtube_uploader.credentials_from_environment", return_value=object()),
+            patch("googleapiclient.discovery.build") as build,
+        ):
+            publish_video("video-id")
+
+        build.return_value.videos.return_value.update.assert_called_once_with(
+            part="status",
+            body={"id": "video-id", "status": {"privacyStatus": "public"}},
+        )
 
     def test_load_metadata_normalizes_fields_for_youtube_api(self):
         with tempfile.TemporaryDirectory() as directory:
