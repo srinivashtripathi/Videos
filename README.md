@@ -16,6 +16,10 @@ Add these repository Actions secrets under **Settings → Secrets and variables 
 | `YOUTUBE_CLIENT_ID` | OAuth 2.0 client ID for a Google Cloud OAuth client |
 | `YOUTUBE_CLIENT_SECRET` | Matching OAuth client secret |
 | `YOUTUBE_REFRESH_TOKEN` | Refresh token authorized to upload videos and change their privacy |
+| `INSTAGRAM_ACCESS_TOKEN` | Long-lived Instagram professional-account token with `instagram_business_basic` and `instagram_business_content_publish` |
+| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name for temporary Reel video hosting |
+| `CLOUDINARY_API_KEY` | Cloudinary API key |
+| `CLOUDINARY_API_SECRET` | Cloudinary API secret, used only to sign temporary uploads and cleanup |
 
 In Google Cloud, enable **YouTube Data API v3**, configure the OAuth consent screen, and create an OAuth client. For a refresh token, put the downloaded client configuration in the repository root as `client_secret.json` (it is git-ignored), install the packages from `requirements.txt`, and run:
 
@@ -24,6 +28,14 @@ python get_refresh_token.py
 ```
 
 Save the printed refresh token as `YOUTUBE_REFRESH_TOKEN`; use the matching client ID and secret from the downloaded OAuth configuration for the other two YouTube secrets. Reauthorize and replace this secret if the token was created with only the upload scope: making existing videos public requires the `youtube.force-ssl` scope requested by `get_refresh_token.py`. Keep all credentials in GitHub Secrets, not in the repository. OAuth consent-screen testing mode can cause refresh tokens to expire; configure the consent screen appropriately for ongoing automation.
+
+## Instagram Reels publishing
+
+The workflow publishes each newly generated Short to YouTube and then Instagram Reels. Instagram requires a Creator or Business account and a Meta developer app configured for **Instagram Login** with `instagram_business_basic` and `instagram_business_content_publish`. Generate a long-lived Instagram user access token for the professional account and save it as `INSTAGRAM_ACCESS_TOKEN` under **Settings → Secrets and variables → Actions**. The uploader checks the token with Instagram's `/me` endpoint and discovers the account ID automatically. Long-lived Instagram tokens expire (typically after 60 days); refresh and replace the secret before expiration.
+
+Instagram's publishing API fetches video from a publicly accessible HTTPS URL. The workflow temporarily uploads the rendered MP4 to Cloudinary using a signed API request, waits for Instagram to finish processing and publish the Reel, then deletes that temporary Cloudinary asset. Create a Cloudinary account at [cloudinary.com](https://cloudinary.com/), copy the cloud name and API key/secret from its **Dashboard**, and add them to GitHub Actions secrets as `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`. Keep the Cloudinary API secret private. If these secrets are not yet configured, the workflow reports a warning and skips Instagram while still completing the YouTube upload. If the Instagram token is invalid or publishing fails, the Instagram step fails visibly; the already-completed YouTube upload remains published.
+
+Meta can require app review/advanced access when publishing beyond accounts added as app testers, and may require additional account or Page authorization. Configure `INSTAGRAM_GRAPH_API_VERSION` as a repository Actions variable only if you need to override the default API version. The generated clip and caption are shared to Instagram; YouTube-only tags are not copied as Instagram metadata.
 
 ## ComfyUI + LTX video generation
 

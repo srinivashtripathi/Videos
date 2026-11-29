@@ -73,6 +73,17 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_uploader.py
 
+      - name: Publish Instagram Reel
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_GRAPH_API_VERSION: ${{ vars.INSTAGRAM_GRAPH_API_VERSION || 'v27.0' }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: python instagram_uploader.py
+
       - name: Make existing YouTube video public
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
         env:
