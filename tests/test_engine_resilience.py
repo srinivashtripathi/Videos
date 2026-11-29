@@ -12,6 +12,29 @@ import engine
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
+    def test_topic_classifier_covers_history_science_and_internet_domains(self):
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("NASA reports a new planet"), "science")
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("Award-winning science experiment"), "science")
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("A viral Reddit creator trend"), "internet_culture")
+
+    def test_topic_shortlist_prefers_distinct_domains(self):
+        candidates = [
+            {"title": "Science 1", "domain": "science"},
+            {"title": "Science 2", "domain": "science"},
+            {"title": "History", "domain": "history"},
+            {"title": "Internet", "domain": "internet_culture"},
+            {"title": "Culture", "domain": "arts_and_culture"},
+            {"title": "Science 3", "domain": "science"},
+        ]
+
+        shortlist = engine.PeakTrendCrawler._diverse_shortlist(candidates, limit=4)
+
+        self.assertEqual(
+            [item["domain"] for item in shortlist],
+            ["science", "history", "internet_culture", "arts_and_culture"],
+        )
+
     def test_anthropic_response_skips_thinking_blocks(self):
         response = SimpleNamespace(
             content=[
