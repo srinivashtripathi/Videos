@@ -3,6 +3,7 @@ import re
 import json
 import time
 import math
+import base64
 import asyncio
 import argparse
 import urllib.parse
@@ -37,6 +38,38 @@ POLLINATIONS_BASE = "https://gen.pollinations.ai"
 CANVAS_SIZE = (1080, 1920)
 USED_TOPICS_FILE = "used_topics.json"
 META_OUTPUT_FILE = "video_meta.json"
+FAL_VIDEO_ENDPOINT = "fal-ai/wan/v2.2-a14b/image-to-video"
+COMFY_PROMPT_TOKEN = "{{PROMPT}}"
+COMFY_IMAGE_TOKEN = "{{IMAGE}}"
+
+
+def validate_video_clip(clip):
+    if (
+        clip.duration is None
+        or clip.duration < 1
+        or clip.w < 256
+        or clip.h < 256
+        or clip.h <= clip.w
+    ):
+        raise ValueError(
+            f"Invalid generated video ({clip.w}x{clip.h}, {clip.duration}s); "
+            "expected a valid portrait clip."
+        )
+
+    frames = []
+    for sample_time in np.linspace(clip.duration * 0.1, clip.duration * 0.9, num=5):
+        frame = np.asarray(clip.get_frame(float(sample_time)))
+        if frame.ndim != 3 or frame.shape[2] < 3:
+            raise ValueError("Generated video contains an unreadable frame.")
+        thumbnail = Image.fromarray(frame[:, :, :3].astype(np.uint8)).convert("L").resize((64, 64))
+        frames.append(np.asarray(thumbnail, dtype=np.float32))
+
+    motion_scores = [
+        float(np.mean(np.abs(current - previous)))
+        for previous, current in zip(frames, frames[1:])
+    ]
+    if not motion_scores or max(motion_scores) < 1.0:
+        raise ValueError("Generated video has no discernible motion.")
 
 
 def clean_json_response(raw_text: str) -> dict:
@@ -312,17 +345,7 @@ class PollinationsHub:
                     with open(temp_path, "wb") as f:
                         f.write(r.content)
                     clip = VideoFileClip(temp_path)
-                    if (
-                        clip.duration is None
-                        or clip.duration < 1
-                        or clip.w < 256
-                        or clip.h < 256
-                        or clip.h <= clip.w
-                    ):
-                        raise ValueError(
-                            f"Invalid or incomplete generated video "
-                            f"({clip.w}x{clip.h}, {clip.duration}s)."
-                        )
+                    validate_video_clip(clip)
                     clip.close()
                     clip = None
                     os.replace(temp_path, out_path)
@@ -373,6 +396,319 @@ class PollinationsHub:
             except Exception as e:
                 print(f"[Pollinations 3D] {model} failed: {e}")
         return None
+
+
+class ComfyUIVideoHub:
+    """Submit an LTX image-to-video API workflow to a remote ComfyUI server."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str = "",
+        workflow_path: str = "comfyui_ltx_api_workflow.json",
+        timeout_seconds: int = 900,
+        poll_interval: int = 5,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key.strip()
+        self.workflow_path = workflow_path
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval = poll_interval
+        parsed_url = urllib.parse.urlparse(self.base_url)
+        if self.base_url and (
+            parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc
+        ):
+            raise ValueError("COMFYUI_BASE_URL must be an HTTP(S) URL.")
+        if self.base_url and parsed_url.scheme != "https" and parsed_url.hostname not in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }:
+            raise ValueError("Remote ComfyUI endpoints must use HTTPS.")
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.base_url)
+
+    @property
+    def headers(self) -> dict[str, str]:
+        if self.api_key:
+            return {"Authorization": f"Bearer {self.api_key}"}
+        return {}
+
+    @staticmethod
+    def _replace_tokens(value, replacements: dict[str, str]):
+        if isinstance(value, dict):
+            return {
+                key: ComfyUIVideoHub._replace_tokens(item, replacements)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [ComfyUIVideoHub._replace_tokens(item, replacements) for item in value]
+        if isinstance(value, str):
+            for token, replacement in replacements.items():
+                value = value.replace(token, replacement)
+        return value
+
+    def _load_workflow(self) -> dict:
+        with open(self.workflow_path, "r", encoding="utf-8") as workflow_file:
+            workflow = json.load(workflow_file)
+        if isinstance(workflow, dict) and isinstance(workflow.get("prompt"), dict):
+            workflow = workflow["prompt"]
+        if not isinstance(workflow, dict) or not workflow:
+            raise ValueError("ComfyUI API workflow must be a non-empty node map.")
+        if not any(
+            isinstance(node, dict)
+            and COMFY_PROMPT_TOKEN in json.dumps(node, ensure_ascii=False)
+            for node in workflow.values()
+        ):
+            raise ValueError(
+                f"ComfyUI workflow must include {COMFY_PROMPT_TOKEN} in the positive prompt node."
+            )
+        if not any(
+            isinstance(node, dict)
+            and COMFY_IMAGE_TOKEN in json.dumps(node, ensure_ascii=False)
+            for node in workflow.values()
+        ):
+            raise ValueError(
+                f"ComfyUI workflow must include {COMFY_IMAGE_TOKEN} in its image input node."
+            )
+        return workflow
+
+    def _submit_image(self, image_path: str) -> str:
+        with open(image_path, "rb") as image_file:
+            response = requests.post(
+                f"{self.base_url}/upload/image",
+                headers=self.headers,
+                files={"image": (os.path.basename(image_path), image_file, "image/jpeg")},
+                data={"overwrite": "true"},
+                timeout=(15, 90),
+            )
+        response.raise_for_status()
+        image_info = response.json()
+        image_name = image_info.get("name")
+        if not isinstance(image_name, str) or not image_name:
+            raise ValueError("ComfyUI image upload response did not contain a filename.")
+        subfolder = image_info.get("subfolder", "")
+        return f"{subfolder.strip('/')}/{image_name}" if subfolder else image_name
+
+    @staticmethod
+    def _video_output(history_item: dict) -> dict:
+        outputs = history_item.get("outputs", {})
+        if isinstance(outputs, dict):
+            for node_output in outputs.values():
+                if not isinstance(node_output, dict):
+                    continue
+                for output_key in ("videos", "gifs"):
+                    files = node_output.get(output_key, [])
+                    if not isinstance(files, list):
+                        continue
+                    for file_info in files:
+                        if (
+                            isinstance(file_info, dict)
+                            and isinstance(file_info.get("filename"), str)
+                            and file_info["filename"].lower().endswith(
+                                (".mp4", ".webm", ".mov", ".mkv", ".gif")
+                            )
+                        ):
+                            return file_info
+        raise ValueError("ComfyUI workflow completed without a saved video output.")
+
+    def generate_video(
+        self,
+        prompt: str,
+        image_path: str,
+        out_path: str,
+    ) -> str | None:
+        if not self.enabled:
+            return None
+
+        print("[ComfyUI/LTX] Uploading keyframe and queuing image-to-video workflow...")
+        workflow = self._replace_tokens(
+            self._load_workflow(),
+            {
+                COMFY_PROMPT_TOKEN: prompt,
+                COMFY_IMAGE_TOKEN: self._submit_image(image_path),
+            },
+        )
+        submission = requests.post(
+            f"{self.base_url}/prompt",
+            headers={**self.headers, "Content-Type": "application/json"},
+            json={"prompt": workflow},
+            timeout=(15, 90),
+        )
+        submission.raise_for_status()
+        prompt_id = submission.json().get("prompt_id")
+        if not isinstance(prompt_id, str) or not prompt_id:
+            raise ValueError("ComfyUI queue response did not contain a prompt_id.")
+
+        deadline = time.monotonic() + self.timeout_seconds
+        history_item = None
+        while time.monotonic() < deadline:
+            history_response = requests.get(
+                f"{self.base_url}/history/{urllib.parse.quote(prompt_id, safe='')}",
+                headers=self.headers,
+                timeout=(15, 60),
+            )
+            history_response.raise_for_status()
+            history = history_response.json()
+            history_item = history.get(prompt_id) if isinstance(history, dict) else None
+            if isinstance(history_item, dict):
+                status = history_item.get("status", {})
+                status_text = status.get("status_str", "") if isinstance(status, dict) else ""
+                if status_text.lower() in {"error", "failed"}:
+                    raise RuntimeError(f"ComfyUI LTX workflow failed: {status}")
+                if history_item.get("outputs"):
+                    break
+                if isinstance(status, dict) and status.get("completed"):
+                    raise ValueError("ComfyUI workflow completed without outputs.")
+            time.sleep(self.poll_interval)
+        else:
+            raise TimeoutError(
+                f"ComfyUI prompt {prompt_id} did not finish within {self.timeout_seconds} seconds."
+            )
+
+        video_info = self._video_output(history_item)
+        download_response = requests.get(
+            f"{self.base_url}/view",
+            headers=self.headers,
+            params={
+                "filename": video_info["filename"],
+                "subfolder": video_info.get("subfolder", ""),
+                "type": video_info.get("type", "output"),
+            },
+            timeout=(15, 180),
+        )
+        download_response.raise_for_status()
+        if len(download_response.content) < 25000:
+            raise ValueError("ComfyUI video payload was empty or too small.")
+
+        root, extension = os.path.splitext(out_path)
+        temp_path = f"{root}.part{extension or '.mp4'}"
+        clip = None
+        try:
+            with open(temp_path, "wb") as video_file:
+                video_file.write(download_response.content)
+            clip = VideoFileClip(temp_path)
+            validate_video_clip(clip)
+            clip.close()
+            clip = None
+            os.replace(temp_path, out_path)
+            print(f"[ComfyUI/LTX] Valid moving clip saved: {out_path}")
+            return out_path
+        finally:
+            if clip is not None:
+                clip.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+
+class FalVideoHub:
+    """Hosted Wan2.2 image-to-video generation for runners without a local GPU."""
+
+    endpoint = FAL_VIDEO_ENDPOINT
+    queue_hosts = {"queue.fal.run"}
+
+    def __init__(self, api_key: str, timeout_seconds: int = 600, poll_interval: int = 5):
+        self.api_key = api_key.strip()
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval = poll_interval
+
+    @classmethod
+    def _validate_queue_url(cls, url: str) -> str:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname not in cls.queue_hosts:
+            raise ValueError("Fal returned an invalid queue URL.")
+        return url
+
+    def generate_video(
+        self,
+        prompt: str,
+        image_path: str,
+        out_path: str,
+        duration: int = 5,
+    ) -> str | None:
+        if not self.api_key:
+            return None
+
+        with open(image_path, "rb") as image_file:
+            image_data = base64.b64encode(image_file.read()).decode("ascii")
+        input_data = {
+            "image_url": f"data:image/jpeg;base64,{image_data}",
+            "prompt": prompt,
+            "negative_prompt": (
+                "cartoon, anime, illustration, painting, 2D animation, slideshow, frozen frame, "
+                "motionless subject, warped anatomy, flicker, morphing, text, logo"
+            ),
+            "num_frames": max(81, min(161, round(duration * 16) + 1)),
+            "frames_per_second": 16,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+        }
+        headers = {
+            "Authorization": f"Key {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        endpoint_url = f"https://queue.fal.run/{self.endpoint}"
+        print("[Fal Video] Submitting keyframe animation to Wan2.2...")
+        submission = requests.post(endpoint_url, headers=headers, json=input_data, timeout=(15, 90))
+        submission.raise_for_status()
+        queue_data = submission.json()
+        status_url = self._validate_queue_url(queue_data.get("status_url", ""))
+        response_url = self._validate_queue_url(queue_data.get("response_url", ""))
+
+        deadline = time.monotonic() + self.timeout_seconds
+        while True:
+            status_response = requests.get(status_url, headers=headers, timeout=(15, 60))
+            status_response.raise_for_status()
+            status_data = status_response.json()
+            status = status_data.get("status")
+            if status == "COMPLETED":
+                if status_data.get("error"):
+                    raise RuntimeError(f"Fal video generation failed: {status_data['error']}")
+                break
+            if status in {"FAILED", "CANCELLED", "CANCELED"}:
+                raise RuntimeError(
+                    f"Fal video generation failed: {status_data.get('error', status)}"
+                )
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Fal video request timed out after {self.timeout_seconds} seconds."
+                )
+            time.sleep(self.poll_interval)
+
+        result_response = requests.get(response_url, headers=headers, timeout=(15, 60))
+        result_response.raise_for_status()
+        result_data = result_response.json()
+        video_data = result_data.get("video")
+        video_url = video_data.get("url") if isinstance(video_data, dict) else None
+        parsed_video_url = urllib.parse.urlparse(video_url or "")
+        if parsed_video_url.scheme != "https" or not parsed_video_url.hostname:
+            raise ValueError("Fal completed without a valid HTTPS video URL.")
+
+        video_response = requests.get(video_url, timeout=(15, 120))
+        video_response.raise_for_status()
+        if len(video_response.content) < 25000:
+            raise ValueError("Fal video payload was empty or too small.")
+
+        root, extension = os.path.splitext(out_path)
+        temp_path = f"{root}.part{extension or '.mp4'}"
+        clip = None
+        try:
+            with open(temp_path, "wb") as video_file:
+                video_file.write(video_response.content)
+            clip = VideoFileClip(temp_path)
+            validate_video_clip(clip)
+            clip.close()
+            clip = None
+            os.replace(temp_path, out_path)
+            print(f"[Fal Video] Valid moving clip saved: {out_path}")
+            return out_path
+        finally:
+            if clip is not None:
+                clip.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 
 class ClaudeHealer:
@@ -465,8 +801,8 @@ class ClaudeHealer:
                     "और यही वजह है कि आज भी लोग कहते हैं..."
                 ),
                 "scenes": [
-                    {"image_prompt": "expressive stylized 3D explorer with a small backpack before a giant mossy temple gate at dusk", "motion_prompt": "the explorer braces and pushes open the heavy stone door as it grinds outward, mist pours through, slow camera dolly-in"},
-                    {"image_prompt": "painterly ancient stone temple hallway with glowing emerald cracks and the same 3D explorer", "motion_prompt": "the explorer cautiously walks down the glowing corridor, lantern light sweeps over carvings and green spores drift past camera in a smooth tracking shot"},
+                    {"image_prompt": "photorealistic 3D explorer with a small backpack before a giant mossy temple gate at dusk", "motion_prompt": "the explorer braces and pushes open the heavy stone door as it grinds outward, mist pours through, slow camera dolly-in"},
+                    {"image_prompt": "photorealistic ancient stone temple hallway with glowing emerald cracks and the same 3D explorer", "motion_prompt": "the explorer cautiously walks down the glowing corridor, lantern light sweeps over carvings and green spores drift past camera in a smooth tracking shot"},
                     {"image_prompt": "same 3D explorer descending mossy temple stairs with a small lantern", "motion_prompt": "the explorer steps down carefully, glancing at the carvings as lantern light flickers across the walls"},
                     {"image_prompt": "massive dark horned shadow spirit emerging from a temple wall behind the same explorer", "motion_prompt": "black smoke tendrils erupt from the wall and form a towering shadow creature while the explorer gasps and turns"},
                     {"image_prompt": "cinematic close-up of shadow creature's glowing hollow eyes", "motion_prompt": "ink-like smoke coils around the creature's eyes as it leans toward camera, dramatic slow push-in"},
@@ -479,25 +815,33 @@ class ClaudeHealer:
                 ],
                 "music_prompt": "whimsical cinematic orchestral strings building to a triumphant emotional piano finale",
                 "youtube_title": "इस पुराने मंदिर का दरवाज़ा कभी मत खोलना! 😱 #Shorts",
-                "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #Ghibli #Stickman #ViralHindi",
-                "youtube_tags": ["shorts", "hindi story", "animated story", "3d animation", "horror mystery", "viral hindi", "kahani", "anime hindi", "short story", "trending"],
+                "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #3DCGI #ViralHindi",
+                "youtube_tags": ["shorts", "hindi story", "3d cgi", "horror mystery", "viral hindi", "kahani", "short story", "trending"],
             }
-        return "Ghibli-inspired 3D animated fantasy forest, expressive explorer sprinting through glowing foliage, cinematic tracking shot"
+        return "Photorealistic 3D CGI fantasy forest, explorer sprinting through glowing foliage, cinematic tracking shot"
 
 
 class APISafeguardManager:
     def __init__(self):
         self.claude_key = os.getenv("CLAUDE_API_KEY", "")
         self.poll_key = os.getenv("POLLINATIONS_API_KEY", "")
+        self.fal_key = os.getenv("FAL_KEY", "")
         self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 
         if not self.poll_key:
             raise ValueError("CRITICAL: POLLINATIONS_API_KEY is missing in .env or GitHub Secrets.")
 
         self.prefs = {
-            "text": parse_env_list("POLLINATIONS_TEXT_MODELS", "openai,claude,gemini"),
+            "text": parse_env_list(
+                "POLLINATIONS_TEXT_MODELS",
+                "openai/gpt-6-luna,z-ai/glm-5.3-flash,openai,claude,gemini",
+            ),
             "image": parse_env_list("POLLINATIONS_IMAGE_MODELS", "black-forest-labs/flux.1-schnell,tongyi-mai/z-image-turbo,flux"),
-            "video": parse_env_list("POLLINATIONS_VIDEO_MODELS", "wan-fast,wan,seedance-pro,seedance-2.0,veo"),
+            "video": parse_env_list(
+                "POLLINATIONS_VIDEO_MODELS",
+                "google/veo-3.1-fast,bytedance/seedance-2.5,alibaba/wan-2.2-fast,"
+                "lightricks/ltx-2.5-pro,wan-fast",
+            ),
             "music": parse_env_list("POLLINATIONS_MUSIC_MODELS", "elevenmusic,music"),
             "embeddings": parse_env_list("POLLINATIONS_EMBEDDING_MODELS", "openai/text-embedding-3-small"),
             "3d": parse_env_list("POLLINATIONS_3D_MODELS", "microsoft/trellis-2"),
@@ -511,6 +855,12 @@ class APISafeguardManager:
         self.target_scenes = int(os.getenv("TARGET_SCENE_COUNT", "11"))
 
         self.poll = PollinationsHub(self.poll_key)
+        self.comfy = ComfyUIVideoHub(
+            os.getenv("COMFYUI_BASE_URL", ""),
+            os.getenv("COMFYUI_API_KEY", ""),
+            os.getenv("COMFYUI_WORKFLOW_PATH", "comfyui_ltx_api_workflow.json"),
+        )
+        self.fal = FalVideoHub(self.fal_key)
         self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.poll, self.prefs["text"])
 
     def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
@@ -735,7 +1085,7 @@ class PeakTrendCrawler:
         ]
         candidates = []
         now = datetime.now(timezone.utc).timestamp()
-        headers = {"User-Agent": "PeakHindiGhibliBot/3.0"}
+        headers = {"User-Agent": "StoryTellersVideoBot/4.0"}
         for sub, boost in subreddits:
             try:
                 r = requests.get(
@@ -894,8 +1244,8 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Original Ghibli-inspired 3D animated feature-film frame, richly detailed painterly environment, cinematic depth and lighting, vertical 9:16. Scene 1 is the opening frame: show the hook instantly with a clear focal subject, readable expression or striking scale, and a strong foreground/background contrast; no establishing shot or title card.
-- "motion_prompt": Depict the exact story beat as continuous, fluid 3D character animation with visible body and facial movement, environmental motion, and a purposeful camera move. Specify one coherent shot; no freeze frames, sudden cuts, or morphing.
+- "image_prompt": Photorealistic, high-end 3D CGI film frame with believable anatomy, physically based materials, realistic surfaces, natural light and atmospheric depth, vertical 9:16. Scene 1 is the opening frame: show the hook instantly with a clear focal subject, readable expression or striking scale, and strong foreground/background contrast; no establishing shot or title card.
+- "motion_prompt": Depict the exact story beat as continuous, lifelike 3D motion with believable weight, momentum, contact, and environmental response. Move characters and surroundings (for example cloth, dust, water, foliage, or machinery when present) and specify one purposeful camera move. No frozen subjects, slideshow motion, sudden cuts, or morphing.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
 YOUTUBE METADATA RULES:
@@ -935,10 +1285,11 @@ Return ONLY raw JSON with keys:
             f"Ensure exactly {n_scenes} scenes follow the script in order, preserving character appearance when characters are present. "
             "Make scene 1 a scroll-stopping vertical opening frame that visualizes the spoken hook immediately, with a clear "
             "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
-            "Make every English image_prompt a richly detailed original Ghibli-inspired 3D animated feature-film frame "
-            "with painterly environments, expressive characters, cinematic depth, and consistent appearance. "
-            "Make every motion_prompt a specific continuous 3D animated action with visible character, environment, and camera "
-            "movement. Avoid static poses, slide-show motion, character morphs, text, captions, and logos. "
+            "Make every English image_prompt a photorealistic high-end 3D CGI film frame with physically based materials, "
+            "lifelike surfaces, natural lighting, atmospheric depth, and consistent character appearance. "
+            "Make every motion_prompt a continuous, lifelike 3D action with believable weight, momentum, contact, "
+            "moving surroundings, and a purposeful camera move. Avoid frozen subjects, slideshow motion, morphing, "
+            "text, captions, and logos. "
             "Sharpen the specific, accurate curiosity-gap youtube_title (under 85 characters + #Shorts), concise Hindi "
             "description, and topic-relevant tags; avoid generic or unrelated hashtags. "
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
@@ -1022,39 +1373,69 @@ class MediaEngine:
         idx: int,
         sg: APISafeguardManager,
         use_ai_video: bool = True,
+        require_ai_video: bool = False,
         context=None,
     ) -> tuple[str, str]:
-        """Generates a consistent illustrated 3D keyframe and animates it via Pollinations I2V."""
+        """Create a photorealistic CGI keyframe and require generated motion when requested."""
         if isinstance(context, str):
             img_prompt = context
             mot_prompt = f"dynamic action motion, {context}, smooth camera movement, floating particles"
         elif isinstance(scene_obj, dict):
-            img_prompt = scene_obj.get("image_prompt", "stylized 3D explorer in a painterly mossy forest")
+            img_prompt = scene_obj.get("image_prompt", "photorealistic 3D explorer in a mossy forest")
             mot_prompt = scene_obj.get("motion_prompt", f"active character movement, {img_prompt}")
         else:
             img_prompt = str(scene_obj)
             mot_prompt = f"active character movement, {img_prompt}"
 
         styled_img = (
-            "Original Ghibli-inspired 3D animated feature-film frame with painterly watercolor backgrounds, "
-            "rich tactile materials, expressive rounded character design, carefully rendered details, "
-            "cinematic composition, volumetric lighting, atmospheric depth, vibrant natural color, "
-            "vertical 9:16. Keep the same character identity, face, outfit, and small backpack across scenes. "
-            "Not a photograph; no text, captions, logos, borders, or extra characters. "
+            "Photorealistic high-end 3D CGI film frame, believable anatomy and proportions, physically based "
+            "materials, realistic stone, skin, fabric, water and foliage, natural cinematic lighting, "
+            "volumetric atmosphere, lens depth of field, fine texture detail, vertical 9:16. Keep character "
+            "identity, face, outfit and props consistent across scenes. No illustration, anime, text, captions, "
+            "logos, borders or extra characters. "
             f"Scene details: {img_prompt}"
         )
         styled_motion = (
-            "Original Ghibli-inspired cinematic 3D animation, one continuous coherent shot, fluid natural "
-            "character motion with expressive face and articulated limbs, subtle cloth and hair movement, "
-            "layered atmospheric particles, physically plausible environmental motion, deliberate smooth "
-            "camera tracking or dolly movement, preserve character identity and scene composition, vertical 9:16. "
-            "No freeze frame, still-image slideshow, sudden cuts, camera shake, character morphing, text, or logos. "
+            "Photorealistic cinematic 3D CGI video, one continuous coherent shot with real-time natural motion. "
+            "Maintain visible, motivated movement throughout the shot: animate the subject with believable weight, "
+            "inertia, balance, facial micro-expressions and physical contact; make the surrounding environment respond "
+            "naturally with moving dust, cloth, hair, water, foliage or debris when present. Use realistic material "
+            "response, natural light, atmospheric depth, cinematic composition and a deliberate smooth camera move. "
+            "Preserve identity and scene geometry. No frozen subjects, slideshow motion, sudden cuts, camera shake, "
+            "morphing, text or logos. "
             f"Animate this exact story action: {mot_prompt}"
         )
 
         img_path = sg.poll.generate_image(styled_img, f"scene_{idx}.jpg", sg.prefs["image"])
 
         if use_ai_video:
+            comfy_hub = getattr(sg, "comfy", None)
+            if comfy_hub and comfy_hub.enabled:
+                try:
+                    comfy_video = comfy_hub.generate_video(
+                        styled_motion,
+                        img_path,
+                        f"scene_{idx}.mp4",
+                    )
+                    if comfy_video:
+                        return ("video", comfy_video)
+                except Exception as e:
+                    print(f"[Media] ComfyUI/LTX failed for scene {idx}: {e}; trying fal.ai.")
+
+            fal_hub = getattr(sg, "fal", None)
+            if fal_hub and fal_hub.api_key:
+                try:
+                    fal_video = fal_hub.generate_video(
+                        styled_motion,
+                        img_path,
+                        f"scene_{idx}.mp4",
+                        duration=5,
+                    )
+                    if fal_video:
+                        return ("video", fal_video)
+                except Exception as e:
+                    print(f"[Media] Fal Wan2.2 failed for scene {idx}: {e}; trying Pollinations.")
+
             ref_url = sg.poll.upload_media(img_path)
             vid_path = sg.poll.generate_video(
                 styled_motion,
@@ -1065,6 +1446,11 @@ class MediaEngine:
             )
             if vid_path:
                 return ("video", vid_path)
+            if require_ai_video:
+                raise RuntimeError(
+                    f"Scene {idx} has no validated moving video from ComfyUI/LTX, Fal, or Pollinations. "
+                    "Refusing to publish a still-image fallback in full-video mode."
+                )
             print(f"[Media] Scene {idx} falling back to dynamic motion-pan + particles image.")
 
         return ("image", img_path)
@@ -1088,7 +1474,7 @@ class Assembler:
 
     @staticmethod
     def _add_living_particles(clip, seed: int = 42):
-        """Adds drifting golden Ghibli fireflies so fallback image scenes stay alive."""
+        """Adds subtle drifting atmospheric particles to fallback image scenes."""
         rng = np.random.default_rng(seed)
         num_p = 28
         px = rng.uniform(0, CANVAS_SIZE[0], num_p)
@@ -1212,12 +1598,12 @@ def save_youtube_metadata(enriched: dict, topic: str):
         "youtube_description": str(
             enriched.get(
                 "youtube_description",
-                "रोमांचक हिंदी एनिमेटेड कहानी। वीडियो पसंद आए तो Subscribe करें!\n\n#Shorts #HindiStory #Ghibli #Stickman #ViralHindi",
+                "रोमांचक हिंदी कहानी। वीडियो पसंद आए तो Subscribe करें!\n\n#Shorts #HindiStory #3DCGI",
             )
         ),
         "youtube_tags": enriched.get(
             "youtube_tags",
-            ["shorts", "hindi story", "animated story", "ghibli stickman", "viral hindi", "trending"],
+            ["shorts", "hindi story", "3d cgi", "viral hindi", "trending"],
         ),
     }
     with open(META_OUTPUT_FILE, "w", encoding="utf-8") as mf:
@@ -1226,13 +1612,13 @@ def save_youtube_metadata(enriched: dict, topic: str):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="1-Min Peak Hindi Moving Ghibli Stickman Engine")
+    parser = argparse.ArgumentParser(description="1-Min Peak Hindi Photorealistic 3D CGI Shorts Engine")
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument(
         "--profile",
         choices=["full-video", "hybrid", "budget"],
         default="full-video",
-        help="full-video = I2V AI video on every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
+        help="full-video = require AI-generated motion in every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
     )
     parser.add_argument("--export-3d", action="store_true", help="Also generate a 3D .glb asset")
     parser.add_argument("--list-models", action="store_true", help="Print live Pollinations models and exit")
@@ -1290,10 +1676,10 @@ async def main():
     save_youtube_metadata(enriched, topic)
 
     # 5. Background Score via Pollinations Music
-    music_prompt = enriched.get("music_prompt", "cinematic Studio Ghibli suspense to emotional piano instrumental")
+    music_prompt = enriched.get("music_prompt", "cinematic suspense building to an emotional piano finale")
     music_file = sg.poll.generate_music(music_prompt, "bgm.mp3", sg.prefs["music"])
 
-    # 6. Generate Moving Scenes (Pollinations I2V / T2V)
+    # 6. Generate moving scenes (Fal Wan2.2 I2V, then Pollinations)
     assets = []
     scenes = enriched.get("scenes", [])
     for i, scene_obj in enumerate(scenes):
@@ -1313,6 +1699,7 @@ async def main():
             idx=i + 1,
             sg=sg,
             use_ai_video=use_video,
+            require_ai_video=args.profile == "full-video",
         )
         assets.append(asset)
 
@@ -1320,7 +1707,7 @@ async def main():
     if args.export_3d and scenes:
         first_prompt = scenes[0].get("image_prompt", str(scenes[0])) if isinstance(scenes[0], dict) else str(scenes[0])
         sg.poll.generate_3d_asset(
-            f"stylized animated 3D explorer with consistent backpack and costume, {first_prompt}",
+            f"photorealistic 3D CGI explorer with consistent backpack and costume, {first_prompt}",
             "character.glb",
             sg.prefs["3d"],
         )
