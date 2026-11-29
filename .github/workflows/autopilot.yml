@@ -43,6 +43,10 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: pip install -r requirements.txt
 
+      - name: Install YouTube publishing dependencies
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
+        run: pip install google-api-python-client google-auth google-auth-oauthlib
+
       - name: Generate video
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
