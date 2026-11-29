@@ -396,8 +396,9 @@ class ClaudeHealer:
             f"This Hindi viral Short script lasted {current_dur:.1f} seconds, but it MUST land strictly "
             f"between {min_dur:.0f} and {max_dur:.0f} seconds (1 full minute = roughly 165 to 185 Hindi words "
             f"in Devanagari, plain spoken text with ZERO emojis or stage brackets).\n"
-            f"{action} the script while keeping the explosive 2-second hook, escalating mid-video twists, "
-            f"and loop ending. Ensure 'scenes' contains {target_scenes} English scene objects (each with "
+            f"{action} the script while preserving its immediate hook, one central question, 5-7-second reveal rhythm, "
+            f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
+            f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
             f"'image_prompt' and 'motion_prompt') and preserve 'youtube_title', 'youtube_description', "
             f"'youtube_tags', and 'music_prompt'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
@@ -824,10 +825,13 @@ class PeakTrendCrawler:
         selector_prompt = (
             "You select topics for Story Tellers, a factual, entertaining short-story channel. "
             "Pick the strongest accurate, story-worthy topic from the list for a 60-second Hindi animated Short. "
+            "Prioritize a fresh, specific angle with an instantly understandable mystery, vivid visual potential, "
+            "and a surprising answer supported by reliable facts; do not choose a topic only because it is trending. "
             "Choose from history, science, technology, internet culture, arts and culture, nature, or remarkable "
             "human stories; favor variety across domains over repeatedly choosing the same kind of trend. "
             "Avoid unsupported rumors, outrage bait, and routine political or sports-score headlines. "
-            "Do not invent facts. Give a compelling angle that clearly distinguishes confirmed facts from dramatization.\n"
+            "Do not invent facts or promise a revelation the evidence cannot deliver. Give a compelling angle "
+            "that clearly distinguishes confirmed facts from dramatization.\n"
             f"Topics:\n{shortlist_text}\n"
             'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short compelling Hindi story angle"}'
         )
@@ -881,23 +885,23 @@ TOPIC: {topic}
 STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 1. Language: Natural spoken conversational Hindi written in Devanagari script (use natural everyday words like लोग, टाइम, शॉक, सीक्रेट rather than heavy textbook Hindi). NO emojis, NO hashtags, NO stage directions like [Pause] or [Music].
 2. Length: STRICTLY 165 to 185 Hindi words so the narration lasts right around 60 seconds (between 57 and 63 seconds).
-3. First 2 seconds: Open on a specific danger, impossible image, or unanswered question. Make a clear promise of what the viewer will discover; avoid generic greetings and empty clickbait.
-4. Story spine: Quickly establish one relatable protagonist, what they must do, what they could lose, and a ticking clock or immediate threat.
-5. Retention: Use short, punchy spoken sentences. Every few seconds reveal a new clue, obstacle, or consequence. Build at least 3 escalating, logically connected twists; each twist must change what the viewer believes, not just announce "another twist."
-6. Suspense: Hold back the key explanation until the climax. Use concrete sensory details and rising stakes, but keep the plot easy to follow on first listen. Remove filler, repetition, and unrelated subplots.
-7. Payoff and loop: Resolve the central mystery with a surprising but fair reveal that pays off an earlier clue. End with a short line that flows naturally back into the opening hook.
-8. Accuracy: Treat factual history, science, and current events responsibly. Do not invent dates, quotes, discoveries, or other real-world facts, and never present fiction as verified news. Build the story around established facts in the topic; clearly frame any imagined dialogue, characters, or scene details as dramatization.
+3. First second: Start in the middle of the most intriguing moment with a concrete image or unanswered question. State a specific, truthful promise of what the viewer will learn; no greeting, setup preamble, or empty clickbait.
+4. One story question: Establish one simple curiosity gap the viewer can repeat back. Give only the context needed to understand what is at stake; do not force a fictional protagonist, ticking clock, or danger into a factual story.
+5. Retention rhythm: Use concise, varied spoken sentences. Deliver a new clue, visual change, consequence, or mini-payoff every 5-7 seconds. Build 2-3 escalating, causally connected reveals; each should meaningfully change the viewer's understanding. Do not manufacture twists when the evidence does not support them.
+6. Suspense and clarity: Hold the strongest supported explanation until the final third, while giving enough clues to make it fair. Use concrete sensory details, remove filler and repetition, and keep the story understandable on first listen.
+7. Payoff and loop: Answer the opening question clearly, then end with a short phrase or image that connects naturally back to the opening without withholding the promised answer.
+8. Accuracy: Treat factual history, science, and current events responsibly. Do not invent dates, quotes, discoveries, or other real-world facts, and never present fiction as verified news. Keep established facts distinct from any clearly framed dramatization.
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Original Ghibli-inspired 3D animated feature-film frame, richly detailed painterly watercolor environment, expressive rounded character with consistent clothing and backpack, cinematic depth and lighting, vertical 9:16 composition.
+- "image_prompt": Original Ghibli-inspired 3D animated feature-film frame, richly detailed painterly environment, cinematic depth and lighting, vertical 9:16. Scene 1 is the opening frame: show the hook instantly with a clear focal subject, readable expression or striking scale, and a strong foreground/background contrast; no establishing shot or title card.
 - "motion_prompt": Depict the exact story beat as continuous, fluid 3D character animation with visible body and facial movement, environmental motion, and a purposeful camera move. Specify one coherent shot; no freeze frames, sudden cuts, or morphing.
-Scenes must follow the script in order and visually communicate its clues, escalating danger, twists, and payoff. Do not add text, captions, logos, or a new protagonist.
+Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
 YOUTUBE METADATA RULES:
-- "youtube_title": Punchy curiosity-gap Hindi/Hinglish title under 85 characters ending with #Shorts
-- "youtube_description": 2-line Hindi hook + 5 viral hashtags (#Shorts #HindiStory #Ghibli #Stickman #ViralHindi)
-- "youtube_tags": Array of 10 Hindi & English Shorts keywords
+- "youtube_title": Specific, compelling Hindi/Hinglish curiosity-gap title under 85 characters ending with #Shorts; accurate to the story, with no misleading claim.
+- "youtube_description": One concise Hindi hook that tells viewers what question the Short answers, followed by #Shorts and 2-3 topic-relevant hashtags.
+- "youtube_tags": Array of 10 relevant Hindi and English search terms about this story; avoid unrelated trend tags.
 
 Return ONLY raw JSON with keys:
 "script", "scenes", "music_prompt", "youtube_title", "youtube_description", "youtube_tags"
@@ -921,17 +925,22 @@ Return ONLY raw JSON with keys:
         print("[Tier 2] Pollinations Text sharpening 1-min Hindi hook & I2V motion prompts...")
         system_prompt = (
             "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
-            "Preserve the core premise, factual anchors, protagonist, and causal plot. Make the first 2 seconds gripping, "
-            "keep a clear goal and rising stakes, plant clues before twists, and make each reveal logically stronger than "
-            "the last. Remove filler and repetition; make the climax pay off an earlier clue and the final line loop into "
-            "the opening naturally. Do not add unsupported real-world claims. "
+            "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
+            "start on the most intriguing supported detail, and build around one easy-to-follow viewer question. "
+            "Plant clues before reveals and deliver a new clue or mini-payoff every 5-7 seconds; each reveal must be "
+            "causal and change the viewer's understanding. Do not force fictional stakes or twists into factual topics. "
+            "Remove filler and repetition; answer the central question clearly and let the final line loop into the "
+            "opening naturally. Never add unsupported real-world claims or misleading clickbait. "
             "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
-            f"Ensure exactly {n_scenes} scenes follow the script in order with the same protagonist and consistent appearance. "
+            f"Ensure exactly {n_scenes} scenes follow the script in order, preserving character appearance when characters are present. "
+            "Make scene 1 a scroll-stopping vertical opening frame that visualizes the spoken hook immediately, with a clear "
+            "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
             "Make every English image_prompt a richly detailed original Ghibli-inspired 3D animated feature-film frame "
-            "with painterly watercolor environments, expressive rounded characters, cinematic depth, and consistent costume. "
+            "with painterly environments, expressive characters, cinematic depth, and consistent appearance. "
             "Make every motion_prompt a specific continuous 3D animated action with visible character, environment, and camera "
             "movement. Avoid static poses, slide-show motion, character morphs, text, captions, and logos. "
-            "Sharpen the curiosity-gap youtube_title (under 85 characters + #Shorts), description, and tags without misleading claims. "
+            "Sharpen the specific, accurate curiosity-gap youtube_title (under 85 characters + #Shorts), concise Hindi "
+            "description, and topic-relevant tags; avoid generic or unrelated hashtags. "
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
