@@ -884,21 +884,38 @@ class APISafeguardManager:
 
 class PeakTrendCrawler:
     """
-    Multi-source topic discovery spanning history, science, technology, culture,
-    nature, internet culture, and human stories.
+    Multi-source topic discovery focused on mathematics, science, social science,
+    general knowledge, and history.
     """
 
     NICHE_ANCHOR = (
-        "fascinating stories from world and Indian history, archaeology, science, space, nature, "
-        "technology, internet culture, arts, and remarkable human experiences; accurate, explainable, "
-        "well-sourced topics with a compelling story"
+        "accurate, fascinating educational stories about mathematics, science, social science, "
+        "general knowledge, and world or Indian history; explainable facts with a compelling story"
     )
+    SCHEDULED_FALLBACK_TOPICS = {
+        "mathematics": "गणित में शून्य से भाग देना क्यों संभव नहीं है?",
+        "science": "आसमान नीला क्यों दिखाई देता है?",
+        "social_sciences": "समाजों में पैसा और भरोसा कैसे विकसित हुए?",
+        "general_knowledge": "कुछ देशों में सड़क पर बाईं ओर गाड़ी क्यों चलाते हैं?",
+        "history": "कागज़ ने दुनिया के इतिहास को कैसे बदल दिया?",
+    }
     DOMAIN_KEYWORDS = {
+        "mathematics": (
+            "math", "mathematics", "mathematician", "equation", "theorem", "geometry", "algebra",
+            "calculus", "probability", "statistics", "prime number", "fibonacci", "infinity",
+            "number theory", "mathematical",
+        ),
         "history": (
             "history", "historical", "ancient", "archaeology", "archaeological", "civilization",
             "civilisation", "empire", "emperor", "dynasty", "artifact", "artefact", "ruins",
             "medieval", "century", "centuries", "war", "revolution", "historian", "heritage",
             "kingdom", "fossil", "excavation", "unesco",
+        ),
+        "social_sciences": (
+            "social science", "sociology", "sociological", "economics", "economic", "psychology",
+            "psychological", "anthropology", "political science", "civics", "public policy",
+            "democracy", "election", "government", "geography", "demography", "society",
+            "social behavior", "human behavior",
         ),
         "science": (
             "science", "scientist", "research", "study", "discovery", "discovered", "experiment",
@@ -912,7 +929,7 @@ class PeakTrendCrawler:
             "inventor", "engineering",
         ),
         "internet_culture": (
-            "viral", "meme", "reddit", "youtube", "tiktok", "instagram", "internet culture",
+            "viral", "meme", "reddit", "youtube", "tiktok",             "internet culture",
             "social media", "online trend", "streamer", "influencer", "creator",
         ),
         "arts_and_culture": (
@@ -938,7 +955,10 @@ class PeakTrendCrawler:
 
         if matches_domain("history"):
             return "history"
+        if matches_domain("mathematics"):
+            return "mathematics"
         for domain in (
+            "social_sciences",
             "science",
             "technology",
             "internet_culture",
@@ -947,7 +967,26 @@ class PeakTrendCrawler:
         ):
             if matches_domain(domain):
                 return domain
-        return "world_and_current_events"
+        return "general_knowledge"
+
+    @staticmethod
+    def _scheduled_topic_domain(now: datetime | None = None) -> str | None:
+        if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+            return None
+
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        categories = (
+            "mathematics",
+            "science",
+            "social_sciences",
+            "general_knowledge",
+            "history",
+        )
+        slot = 1 if current.astimezone(timezone.utc).hour >= 14 else 0
+        index = (current.astimezone(timezone.utc).date().toordinal() * 2 + slot) % len(categories)
+        return categories[index]
 
     @staticmethod
     def _diverse_shortlist(candidates: list[dict], limit: int = 8) -> list[dict]:
@@ -1137,6 +1176,15 @@ class PeakTrendCrawler:
             pool.append(item)
 
         if not pool:
+            scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
+            if scheduled_domain:
+                fallback_topic = PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS[scheduled_domain]
+                print(
+                    f"[Crawler] No trending candidates found; using the "
+                    f"{scheduled_domain} evergreen fallback."
+                )
+                PeakTrendCrawler._save_used_topic(fallback_topic)
+                return fallback_topic
             return "एक रहस्यमयी गहरा समुद्र जहाँ इंसान आज तक नहीं पहुँच पाया"
 
         pool.sort(key=lambda x: x["base_score"], reverse=True)
@@ -1166,7 +1214,23 @@ class PeakTrendCrawler:
                 item["final_score"] = item["base_score"]
 
         top_pool.sort(key=lambda x: x["final_score"], reverse=True)
-        shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
+        scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
+        if scheduled_domain:
+            scheduled_candidates = [
+                item for item in top_pool if item["domain"] == scheduled_domain
+            ]
+            if scheduled_candidates:
+                shortlist = PeakTrendCrawler._diverse_shortlist(scheduled_candidates)
+            else:
+                fallback_topic = PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS[scheduled_domain]
+                print(
+                    f"[Crawler] No trending candidates for scheduled domain {scheduled_domain}; "
+                    "using its evergreen fallback."
+                )
+                PeakTrendCrawler._save_used_topic(fallback_topic)
+                return fallback_topic
+        else:
+            shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
 
         shortlist_text = "\n".join(
             f"{i + 1}. [Domain: {c['domain']} | Source: {c['source']}] {c['title']}"
@@ -1177,11 +1241,13 @@ class PeakTrendCrawler:
             "Pick the strongest accurate, story-worthy topic from the list for a 60-second Hindi animated Short. "
             "Prioritize a fresh, specific angle with an instantly understandable mystery, vivid visual potential, "
             "and a surprising answer supported by reliable facts; do not choose a topic only because it is trending. "
-            "Choose from history, science, technology, internet culture, arts and culture, nature, or remarkable "
-            "human stories; favor variety across domains over repeatedly choosing the same kind of trend. "
-            "Avoid unsupported rumors, outrage bait, and routine political or sports-score headlines. "
+            "Prioritize mathematics, science, social science, general knowledge, and world or Indian history. "
+            "Prefer the scheduled subject when one is specified, and choose a different subject area across "
+            "scheduled runs. Avoid unrelated internet trends, celebrity gossip, outrage bait, and routine "
+            "political or sports-score headlines. "
             "Do not invent facts or promise a revelation the evidence cannot deliver. Give a compelling angle "
             "that clearly distinguishes confirmed facts from dramatization.\n"
+            f"Scheduled subject focus: {scheduled_domain or 'manual run; choose the best educational topic'}.\n"
             f"Topics:\n{shortlist_text}\n"
             'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short compelling Hindi story angle"}'
         )

@@ -21,29 +21,13 @@ on:
         description: 'Publish an existing YouTube video by ID instead of generating a new one'
         type: string
         required: false
-      existing_artifact_run_id:
-        description: 'Retry Instagram publishing from an existing story-tellers-short artifact run ID'
-        type: string
-        required: false
-      instagram_caption:
-        description: 'Optional Instagram caption override, especially for retrying an older artifact'
-        type: string
-        required: false
-
 jobs:
   generate-and-upload:
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: read
     steps:
       - uses: actions/checkout@v4
-
-      - name: Validate workflow inputs
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' && inputs.existing_artifact_run_id != '' }}
-        run: |
-          echo "::error::Choose either existing_video_id or existing_artifact_run_id, not both."
-          exit 1
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -51,34 +35,21 @@ jobs:
           python-version: '3.11'
 
       - name: Install System Dependencies
-        if: ${{ inputs.existing_artifact_run_id == '' && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick
 
       - name: Install Python Packages
-        if: ${{ inputs.existing_artifact_run_id == '' && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: pip install -r requirements.txt
-
-      - name: Install Instagram uploader dependency
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_artifact_run_id != '' && inputs.existing_video_id == '' }}
-        run: pip install requests
 
       - name: Install YouTube publishing dependencies
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
         run: pip install google-api-python-client google-auth google-auth-oauthlib
 
-      - name: Download video artifact for Instagram retry
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_artifact_run_id != '' && inputs.existing_video_id == '' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: story-tellers-short
-          path: .
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.existing_artifact_run_id }}
-
       - name: Generate video
-        if: ${{ inputs.existing_artifact_run_id == '' && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
@@ -96,27 +67,12 @@ jobs:
           fi
 
       - name: Upload video to YouTube (public)
-        if: ${{ inputs.existing_artifact_run_id == '' && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_uploader.py
-
-      - name: Publish Instagram Reel
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
-        env:
-          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
-          INSTAGRAM_GRAPH_API_VERSION: ${{ vars.INSTAGRAM_GRAPH_API_VERSION || 'v27.0' }}
-          CLOUDINARY_URL: ${{ secrets.CLOUDINARY_URL }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          INSTAGRAM_CAPTION: ${{ inputs.instagram_caption }}
-        run: |
-          if [ -n "$INSTAGRAM_CAPTION" ]; then
-            python instagram_uploader.py --caption "$INSTAGRAM_CAPTION"
-          else
-            python instagram_uploader.py
-          fi
 
       - name: Make existing YouTube video public
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
@@ -129,7 +85,7 @@ jobs:
 
       - name: Save rendered video artifact
         uses: actions/upload-artifact@v4
-        if: ${{ always() && inputs.existing_artifact_run_id == '' && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
         with:
           name: story-tellers-short
           path: final_hindi_short.mp4
