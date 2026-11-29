@@ -3,9 +3,6 @@ import json
 import os
 from pathlib import Path
 
-YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
-
-
 def load_metadata(path: Path) -> dict:
     with path.open(encoding="utf-8") as metadata_file:
         metadata = json.load(metadata_file)
@@ -54,7 +51,6 @@ def credentials_from_environment():
         token_uri="https://oauth2.googleapis.com/token",
         client_id=os.environ["YOUTUBE_CLIENT_ID"],
         client_secret=os.environ["YOUTUBE_CLIENT_SECRET"],
-        scopes=[YOUTUBE_UPLOAD_SCOPE],
     )
 
 
