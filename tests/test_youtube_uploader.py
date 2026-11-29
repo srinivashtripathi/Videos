@@ -2,14 +2,17 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from youtube_uploader import (
     credentials_from_environment,
     load_metadata,
     make_video_body,
     publish_video,
+    upload_video,
 )
 
 
@@ -21,6 +24,41 @@ class YouTubeUploaderTests(unittest.TestCase):
 
         self.assertEqual(body["status"], {"privacyStatus": "public"})
         self.assertEqual(body["snippet"]["title"], "Short #Shorts")
+
+    def test_upload_sends_public_status_and_reports_public_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video_path = Path(directory) / "short.mp4"
+            video_path.write_bytes(b"video")
+            metadata_path = Path(directory) / "video_meta.json"
+            metadata_path.write_text(
+                json.dumps(
+                    {
+                        "youtube_title": "Short #Shorts",
+                        "youtube_description": "Description",
+                        "youtube_tags": ["shorts"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            request = Mock()
+            request.next_chunk.return_value = (None, {"id": "video-id"})
+            output = StringIO()
+
+            with (
+                patch("youtube_uploader.credentials_from_environment", return_value=object()),
+                patch("googleapiclient.discovery.build") as build,
+                patch("googleapiclient.http.MediaFileUpload"),
+                redirect_stdout(output),
+            ):
+                build.return_value.videos.return_value.insert.return_value = request
+                result = upload_video(video_path, metadata_path)
+
+        self.assertEqual(result, "video-id")
+        self.assertEqual(
+            build.return_value.videos.return_value.insert.call_args.kwargs["body"]["status"],
+            {"privacyStatus": "public"},
+        )
+        self.assertIn("Uploaded public YouTube video", output.getvalue())
 
     def test_credentials_use_scopes_granted_to_refresh_token(self):
         with patch.dict(
