@@ -114,6 +114,13 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "did not contain a text block"):
             engine.anthropic_response_text(response)
 
+    def test_tts_rate_calibration_targets_duration_and_enforces_safe_bounds(self):
+        self.assertEqual(engine.calibrated_tts_rate("+10%", 66.96, 60.5), "+22%")
+        self.assertEqual(engine.calibrated_tts_rate("+10%", 100, 60.5), "+35%")
+        self.assertEqual(engine.calibrated_tts_rate("+10%", 40, 60.5), "-20%")
+        with self.assertRaisesRegex(ValueError, "Unsupported Hindi voice rate"):
+            engine.calibrated_tts_rate("fast", 60, 60)
+
     async def test_voiceover_retries_and_uses_fallback_voice(self):
         requested_voices = []
 

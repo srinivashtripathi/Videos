@@ -58,6 +58,18 @@ def anthropic_response_text(response) -> str:
     return "\n".join(text_blocks)
 
 
+def calibrated_tts_rate(rate: str, duration: float, target_duration: float) -> str:
+    match = re.fullmatch(r"\s*([+-]?\d+)%\s*", rate)
+    if not match:
+        raise ValueError(f"Unsupported Hindi voice rate: {rate!r}")
+    if duration <= 0 or target_duration <= 0:
+        raise ValueError("Voiceover and target durations must be positive.")
+    current_rate = int(match.group(1))
+    adjusted_rate = round((100 + current_rate) * duration / target_duration - 100)
+    adjusted_rate = max(-20, min(35, adjusted_rate))
+    return f"{adjusted_rate:+d}%"
+
+
 def parse_env_list(var_name: str, default: str) -> list[str]:
     raw = os.getenv(var_name, default)
     return [item.strip() for item in raw.split(",") if item.strip()]
@@ -1227,6 +1239,16 @@ async def main():
                 f"Voiceover duration {dur:.2f}s is still outside the required "
                 f"{sg.min_duration:.0f}-{sg.max_duration:.0f}s after calibration."
             )
+        target_duration = (sg.min_duration + sg.max_duration) / 2
+        adjusted_rate = calibrated_tts_rate(sg.hindi_rate, dur, target_duration)
+        if adjusted_rate != sg.hindi_rate:
+            print(
+                f"[Duration Check] Adjusting Hindi narration rate "
+                f"{sg.hindi_rate} -> {adjusted_rate} and retrying synthesis."
+            )
+            sg.hindi_rate = adjusted_rate
+            audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
+            continue
         enriched = sg.healer.calibrate_hindi_duration(
             enriched, dur, sg.min_duration, sg.max_duration, sg.target_scenes
         )
