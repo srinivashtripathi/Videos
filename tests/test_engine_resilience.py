@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,11 +32,74 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("openai/gpt-6-luna", safeguards.prefs["video"])
         self.assertNotIn("z-ai/glm-5.3-flash", safeguards.prefs["video"])
 
-    def test_topic_classifier_covers_history_science_and_internet_domains(self):
+    def test_topic_classifier_covers_requested_educational_domains(self):
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("NASA reports a new planet"), "science")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Award-winning science experiment"), "science")
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("A new proof in number theory"), "mathematics")
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("New research in behavioral economics"), "social_sciences")
+        self.assertEqual(engine.PeakTrendCrawler._infer_domain("An unexpected fact about bridges"), "general_knowledge")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("A viral Reddit creator trend"), "internet_culture")
+
+    def test_scheduled_topic_domain_rotates_across_five_subjects(self):
+        first_run = datetime(2026, 1, 1, 8, tzinfo=timezone.utc)
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}):
+            domains = [
+                engine.PeakTrendCrawler._scheduled_topic_domain(
+                    first_run + timedelta(hours=12 * slot)
+                )
+                for slot in range(5)
+            ]
+
+        self.assertEqual(
+            set(domains),
+            {"mathematics", "science", "social_sciences", "general_knowledge", "history"},
+        )
+
+    def test_manual_runs_do_not_force_scheduled_subject(self):
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            self.assertIsNone(
+                engine.PeakTrendCrawler._scheduled_topic_domain(
+                    datetime(2026, 1, 1, 8, tzinfo=timezone.utc)
+                )
+            )
+
+    def test_scheduled_run_uses_evergreen_fallback_when_subject_is_missing(self):
+        safeguards = SimpleNamespace(
+            poll=SimpleNamespace(embed_texts=lambda texts, preferences: []),
+            prefs={"embeddings": []},
+        )
+        with (
+            patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
+            patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
+            patch.object(
+                engine.PeakTrendCrawler,
+                "_fetch_google_trends",
+                return_value=[
+                    {
+                        "title": "A notable event from world history",
+                        "source": "news",
+                        "domain": "history",
+                        "base_score": 1.0,
+                    }
+                ],
+            ),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_india", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_reddit_velocity", return_value=[]),
+            patch.object(
+                engine.PeakTrendCrawler,
+                "_scheduled_topic_domain",
+                return_value="mathematics",
+            ),
+            patch.object(engine.PeakTrendCrawler, "_save_used_topic") as save_topic,
+        ):
+            topic = engine.PeakTrendCrawler.get_best_viral_topic(safeguards)
+
+        self.assertEqual(
+            topic,
+            engine.PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS["mathematics"],
+        )
+        save_topic.assert_called_once_with(topic)
 
     def test_topic_shortlist_prefers_distinct_domains(self):
         candidates = [
