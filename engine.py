@@ -7,6 +7,7 @@ import asyncio
 import argparse
 import urllib.parse
 import xml.etree.ElementTree as ET
+from io import BytesIO
 from datetime import datetime, timezone
 
 import numpy as np
@@ -14,6 +15,7 @@ import requests
 import anthropic
 import edge_tts
 from dotenv import load_dotenv
+from PIL import Image
 from moviepy.editor import (
     AudioFileClip,
     CompositeAudioClip,
@@ -191,10 +193,22 @@ class PollinationsHub:
                 )
                 r = requests.get(url, headers=self.headers, timeout=90)
                 r.raise_for_status()
-                if len(r.content) < 5000:
-                    raise ValueError("Image payload too small.")
-                with open(out_path, "wb") as f:
-                    f.write(r.content)
+                if len(r.content) < 5000 or r.headers.get("Content-Type", "").lower().startswith("text/"):
+                    raise ValueError("Image response was empty or not an image.")
+                with Image.open(BytesIO(r.content)) as source_image:
+                    image = source_image.convert("RGB")
+                try:
+                    if image.width < 256 or image.height < 256:
+                        raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
+                    temp_path = f"{out_path}.part"
+                    try:
+                        image.save(temp_path, format="JPEG", quality=94, optimize=True)
+                        os.replace(temp_path, out_path)
+                    finally:
+                        if os.path.exists(temp_path):
+                            os.remove(temp_path)
+                finally:
+                    image.close()
                 return out_path
             except Exception as e:
                 print(f"[Pollinations Image] {model} failed: {e}")
@@ -237,6 +251,9 @@ class PollinationsHub:
         for model in models:
             attempts = [True, False] if reference_image_url else [False]
             for use_ref in attempts:
+                root, extension = os.path.splitext(out_path)
+                temp_path = f"{root}.part{extension or '.mp4'}"
+                clip = None
                 try:
                     mode_tag = "I2V" if use_ref else "T2V"
                     print(f"[Pollinations Video/{mode_tag}] Animating {duration}s clip with {model}...")
@@ -250,15 +267,42 @@ class PollinationsHub:
                     url = f"{POLLINATIONS_BASE}/video/{encoded}?{'&'.join(params)}"
                     r = requests.get(url, headers=self.headers, timeout=210)
                     r.raise_for_status()
-                    ctype = r.headers.get("Content-Type", "")
-                    if "json" in ctype or "text" in ctype or len(r.content) < 25000:
+                    ctype = r.headers.get("Content-Type", "").lower()
+                    if (
+                        "json" in ctype
+                        or "text" in ctype
+                        or len(r.content) < 25000
+                    ):
                         raise ValueError(f"Non-video response ({ctype}, {len(r.content)} bytes)")
-                    with open(out_path, "wb") as f:
+                    with open(temp_path, "wb") as f:
                         f.write(r.content)
+                    clip = VideoFileClip(temp_path)
+                    if (
+                        clip.duration is None
+                        or clip.duration < 1
+                        or clip.w < 256
+                        or clip.h < 256
+                        or clip.h <= clip.w
+                    ):
+                        raise ValueError(
+                            f"Invalid or incomplete generated video "
+                            f"({clip.w}x{clip.h}, {clip.duration}s)."
+                        )
+                    clip.close()
+                    clip = None
+                    os.replace(temp_path, out_path)
                     print(f"[Pollinations Video/{mode_tag}] Success: {out_path}")
                     return out_path
                 except Exception as e:
                     print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
+                finally:
+                    if clip is not None:
+                        try:
+                            clip.close()
+                        except Exception as e:
+                            print(f"[Pollinations Video] Could not close failed clip: {e}")
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path)
         return None
 
     def generate_music(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
@@ -385,24 +429,24 @@ class ClaudeHealer:
                     "और यही वजह है कि आज भी लोग कहते हैं..."
                 ),
                 "scenes": [
-                    {"image_prompt": "stickman explorer standing before giant mossy ancient temple gate at dusk", "motion_prompt": "stickman pushes open heavy mossy stone door, mist drifting outward, slow zoom in"},
-                    {"image_prompt": "dark stone temple hallway with glowing emerald cracks in walls", "motion_prompt": "stickman walks cautiously down glowing corridor, green spores floating upward, smooth tracking shot"},
-                    {"image_prompt": "stickman stepping down ancient mossy stone stairs holding a small lantern", "motion_prompt": "stickman descends stairs carefully as lantern light flickers across mossy carvings"},
-                    {"image_prompt": "massive dark horned shadow spirit emerging from stone wall behind stickman", "motion_prompt": "black smoke tendrils erupt from the wall forming a towering shadow monster, stickman gasps and spins around"},
-                    {"image_prompt": "close up of shadow monster glowing hollow white eyes staring down", "motion_prompt": "swirling ink smoke intensifies around glowing white eyes, dramatic camera push in"},
-                    {"image_prompt": "stickman sprinting fast between ancient temple pillars with hanging vines", "motion_prompt": "stickman runs at full speed dodging rubble, vines whipping in the wind, fast side tracking camera"},
-                    {"image_prompt": "stickman leaping over fallen mossy stone column inside ruined hall", "motion_prompt": "stickman jumps dramatically mid-air over broken pillar, dust flying behind"},
-                    {"image_prompt": "stickman sprinting across crumbling wooden suspension bridge over dark abyss", "motion_prompt": "wooden planks snap and fall into the chasm behind running stickman, shaky action camera"},
-                    {"image_prompt": "giant wave of black shadow smoke surging across chasm toward stickman", "motion_prompt": "thick dark smoke monster lunges rapidly across the gap with fierce gusts of wind"},
-                    {"image_prompt": "blinding golden beam of sunlight stabbing through broken temple ceiling", "motion_prompt": "stickman leaps high into the golden sunbeam, sparkling dust swirling brightly"},
-                    {"image_prompt": "shadow monster shattering into glowing wisps as stickman stands on sunny green Ghibli hills", "motion_prompt": "dark smoke explodes into fading golden sparks, camera glides out to lush breezy hills"},
+                    {"image_prompt": "expressive stylized 3D explorer with a small backpack before a giant mossy temple gate at dusk", "motion_prompt": "the explorer braces and pushes open the heavy stone door as it grinds outward, mist pours through, slow camera dolly-in"},
+                    {"image_prompt": "painterly ancient stone temple hallway with glowing emerald cracks and the same 3D explorer", "motion_prompt": "the explorer cautiously walks down the glowing corridor, lantern light sweeps over carvings and green spores drift past camera in a smooth tracking shot"},
+                    {"image_prompt": "same 3D explorer descending mossy temple stairs with a small lantern", "motion_prompt": "the explorer steps down carefully, glancing at the carvings as lantern light flickers across the walls"},
+                    {"image_prompt": "massive dark horned shadow spirit emerging from a temple wall behind the same explorer", "motion_prompt": "black smoke tendrils erupt from the wall and form a towering shadow creature while the explorer gasps and turns"},
+                    {"image_prompt": "cinematic close-up of shadow creature's glowing hollow eyes", "motion_prompt": "ink-like smoke coils around the creature's eyes as it leans toward camera, dramatic slow push-in"},
+                    {"image_prompt": "same 3D explorer sprinting between ancient temple pillars with hanging vines", "motion_prompt": "the explorer sprints and dodges falling rubble, vines whip in the wind, fast side-tracking camera"},
+                    {"image_prompt": "same explorer leaping over a fallen moss-covered stone column", "motion_prompt": "the explorer jumps over the broken pillar and lands running as dust bursts into the air"},
+                    {"image_prompt": "same explorer crossing a crumbling wooden bridge over a dark abyss", "motion_prompt": "bridge planks snap behind the explorer as they run, boards tumble into the chasm, dynamic tracking camera"},
+                    {"image_prompt": "giant wave of black shadow smoke surging across a chasm toward the explorer", "motion_prompt": "the smoke creature lunges across the gap as a gust bends the explorer's clothes and sends debris flying"},
+                    {"image_prompt": "golden beam of sunlight piercing the broken temple ceiling above the explorer", "motion_prompt": "the explorer leaps into the sunbeam while dust and glowing particles spiral upward"},
+                    {"image_prompt": "shadow creature dissolving into luminous wisps as the explorer stands in a lush sunlit valley", "motion_prompt": "the creature bursts into fading golden sparks, the explorer exhales as the camera glides back to reveal the green valley"},
                 ],
-                "music_prompt": "tense cinematic Studio Ghibli orchestral strings building to triumphant emotional piano",
+                "music_prompt": "whimsical cinematic orchestral strings building to a triumphant emotional piano finale",
                 "youtube_title": "इस पुराने मंदिर का दरवाज़ा कभी मत खोलना! 😱 #Shorts",
                 "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #Ghibli #Stickman #ViralHindi",
-                "youtube_tags": ["shorts", "hindi story", "animated story", "ghibli stickman", "horror mystery", "viral hindi", "kahani", "anime hindi", "short story", "trending"],
+                "youtube_tags": ["shorts", "hindi story", "animated story", "3d animation", "horror mystery", "viral hindi", "kahani", "anime hindi", "short story", "trending"],
             }
-        return "Studio Ghibli watercolor forest, hand-drawn 2D stickman running fast, floating glowing spores, dynamic camera"
+        return "Ghibli-inspired 3D animated fantasy forest, expressive explorer sprinting through glowing foliage, cinematic tracking shot"
 
 
 class APISafeguardManager:
@@ -811,8 +855,8 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Vivid Studio Ghibli watercolor landscape + the same expressive hand-drawn 2D stickman protagonist with backpack and consistent clothing, vertical 9:16 composition.
-- "motion_prompt": Depict the exact story beat in that scene with explicit physical movement (running/jumping/looking back, swirling smoke, falling debris, dynamic camera push/tracking shot). NEVER describe a static scene.
+- "image_prompt": Original Ghibli-inspired 3D animated feature-film frame, richly detailed painterly watercolor environment, expressive rounded character with consistent clothing and backpack, cinematic depth and lighting, vertical 9:16 composition.
+- "motion_prompt": Depict the exact story beat as continuous, fluid 3D character animation with visible body and facial movement, environmental motion, and a purposeful camera move. Specify one coherent shot; no freeze frames, sudden cuts, or morphing.
 Scenes must follow the script in order and visually communicate its clues, escalating danger, twists, and payoff. Do not add text, captions, logos, or a new protagonist.
 
 YOUTUBE METADATA RULES:
@@ -848,8 +892,10 @@ Return ONLY raw JSON with keys:
             "the opening naturally. Do not add unsupported real-world claims. "
             "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
             f"Ensure exactly {n_scenes} scenes follow the script in order with the same protagonist and consistent appearance. "
-            "Make every English image_prompt concrete and every motion_prompt visibly kinetic and specific to its story beat; "
-            "avoid static poses, text, captions, and logos. "
+            "Make every English image_prompt a richly detailed original Ghibli-inspired 3D animated feature-film frame "
+            "with painterly watercolor environments, expressive rounded characters, cinematic depth, and consistent costume. "
+            "Make every motion_prompt a specific continuous 3D animated action with visible character, environment, and camera "
+            "movement. Avoid static poses, slide-show motion, character morphs, text, captions, and logos. "
             "Sharpen the curiosity-gap youtube_title (under 85 characters + #Shorts), description, and tags without misleading claims. "
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
@@ -934,24 +980,32 @@ class MediaEngine:
         use_ai_video: bool = True,
         context=None,
     ) -> tuple[str, str]:
-        """Generates a Ghibli stickman keyframe, uploads it, and animates it via Pollinations I2V."""
+        """Generates a consistent illustrated 3D keyframe and animates it via Pollinations I2V."""
         if isinstance(context, str):
             img_prompt = context
             mot_prompt = f"dynamic action motion, {context}, smooth camera movement, floating particles"
         elif isinstance(scene_obj, dict):
-            img_prompt = scene_obj.get("image_prompt", "stickman explorer in mossy forest")
+            img_prompt = scene_obj.get("image_prompt", "stylized 3D explorer in a painterly mossy forest")
             mot_prompt = scene_obj.get("motion_prompt", f"active character movement, {img_prompt}")
         else:
             img_prompt = str(scene_obj)
             mot_prompt = f"active character movement, {img_prompt}"
 
         styled_img = (
-            f"Studio Ghibli watercolor anime art, vibrant cinematic lighting, high-contrast hand-drawn 2D "
-            f"stickman character wearing a small backpack, full vertical frame 9:16, {img_prompt}"
+            "Original Ghibli-inspired 3D animated feature-film frame with painterly watercolor backgrounds, "
+            "rich tactile materials, expressive rounded character design, carefully rendered details, "
+            "cinematic composition, volumetric lighting, atmospheric depth, vibrant natural color, "
+            "vertical 9:16. Keep the same character identity, face, outfit, and small backpack across scenes. "
+            "Not a photograph; no text, captions, logos, borders, or extra characters. "
+            f"Scene details: {img_prompt}"
         )
         styled_motion = (
-            f"Studio Ghibli 2D anime animation, continuous fluid motion, {mot_prompt}, "
-            f"animated stickman character moving naturally, wind and glowing dust in motion, vertical 9:16"
+            "Original Ghibli-inspired cinematic 3D animation, one continuous coherent shot, fluid natural "
+            "character motion with expressive face and articulated limbs, subtle cloth and hair movement, "
+            "layered atmospheric particles, physically plausible environmental motion, deliberate smooth "
+            "camera tracking or dolly movement, preserve character identity and scene composition, vertical 9:16. "
+            "No freeze frame, still-image slideshow, sudden cuts, camera shake, character morphing, text, or logos. "
+            f"Animate this exact story action: {mot_prompt}"
         )
 
         img_path = sg.poll.generate_image(styled_img, f"scene_{idx}.jpg", sg.prefs["image"])
@@ -1212,7 +1266,9 @@ async def main():
     if args.export_3d and scenes:
         first_prompt = scenes[0].get("image_prompt", str(scenes[0])) if isinstance(scenes[0], dict) else str(scenes[0])
         sg.poll.generate_3d_asset(
-            f"2D stickman explorer wearing backpack, {first_prompt}", "character.glb", sg.prefs["3d"]
+            f"stylized animated 3D explorer with consistent backpack and costume, {first_prompt}",
+            "character.glb",
+            sg.prefs["3d"],
         )
 
     # 8. Assemble Exact 1-Minute 1080x1920 Moving Short

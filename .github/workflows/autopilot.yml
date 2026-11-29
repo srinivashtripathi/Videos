@@ -12,7 +12,7 @@ on:
       profile:
         description: 'Pollinations modality profile'
         type: choice
-        default: hybrid
+        default: full-video
         options:
           - hybrid
           - full-video
@@ -52,7 +52,7 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
-          PROFILE: ${{ github.event.inputs.profile || 'hybrid' }}
+          PROFILE: ${{ github.event.inputs.profile || 'full-video' }}
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           if [ -n "$CUSTOM_PROMPT" ]; then
