@@ -12,15 +12,11 @@ on:
       profile:
         description: 'Video-motion profile'
         type: choice
-        default: full-video
+        default: hybrid
         options:
           - hybrid
           - full-video
           - budget
-      existing_video_id:
-        description: 'Publish an existing YouTube video by ID instead of generating a new one'
-        type: string
-        required: false
 jobs:
   generate-and-upload:
     runs-on: ubuntu-latest
@@ -35,29 +31,23 @@ jobs:
           python-version: '3.11'
 
       - name: Install System Dependencies
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick
 
       - name: Install Python Packages
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: pip install -r requirements.txt
 
-      - name: Install YouTube publishing dependencies
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
-        run: pip install google-api-python-client google-auth google-auth-oauthlib
-
       - name: Generate video
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          CLAUDE_MODEL: claude-sonnet-5-5
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
           COMFYUI_BASE_URL: ${{ secrets.COMFYUI_BASE_URL }}
           COMFYUI_API_KEY: ${{ secrets.COMFYUI_API_KEY }}
           COMFYUI_WORKFLOW_PATH: ${{ vars.COMFYUI_WORKFLOW_PATH || 'comfyui_ltx_api_workflow.json' }}
           FAL_KEY: ${{ secrets.FAL_KEY }}
-          PROFILE: ${{ github.event.inputs.profile || 'full-video' }}
+          PROFILE: ${{ github.event.inputs.profile || 'hybrid' }}
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           if [ -n "$CUSTOM_PROMPT" ]; then
@@ -67,25 +57,15 @@ jobs:
           fi
 
       - name: Upload video to YouTube (public)
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_uploader.py
 
-      - name: Make existing YouTube video public
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
-        env:
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-          EXISTING_VIDEO_ID: ${{ inputs.existing_video_id }}
-        run: python youtube_uploader.py --publish-video-id "$EXISTING_VIDEO_ID"
-
       - name: Save rendered video artifact
         uses: actions/upload-artifact@v4
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
+        if: ${{ always() }}
         with:
           name: story-tellers-short
           path: final_hindi_short.mp4

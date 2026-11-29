@@ -58,6 +58,7 @@ class YouTubeUploaderTests(unittest.TestCase):
             build.return_value.videos.return_value.insert.call_args.kwargs["body"]["status"],
             {"privacyStatus": "public"},
         )
+        request.next_chunk.assert_called_once_with(num_retries=5)
         self.assertIn("Uploaded public YouTube video", output.getvalue())
 
     def test_credentials_use_scopes_granted_to_refresh_token(self):

@@ -24,6 +24,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         ):
             safeguards = engine.APISafeguardManager()
 
+        self.assertEqual(safeguards.claude_model, "claude-sonnet-5-5")
         self.assertEqual(
             safeguards.prefs["text"][:2],
             ["openai/gpt-6-luna", "z-ai/glm-5.3-flash"],
@@ -159,6 +160,30 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(get.call_count, 2)
             self.assertTrue(rejected_clip.closed)
             self.assertFalse((Path(directory) / "scene.part.mp4").exists())
+
+    def test_video_generation_stops_retrying_models_after_payment_required(self):
+        poll = object.__new__(engine.PollinationsHub)
+        poll.catalog = {"video": ["first-model", "second-model"]}
+        poll.headers = {}
+        response = SimpleNamespace(
+            raise_for_status=lambda: (_ for _ in ()).throw(
+                engine.requests.HTTPError(
+                    "Payment Required",
+                    response=SimpleNamespace(status_code=402),
+                )
+            )
+        )
+
+        with patch("engine.requests.get", return_value=response) as get:
+            self.assertIsNone(
+                poll.generate_video("animated scene", "scene.mp4", ["first-model"])
+            )
+            self.assertIsNone(
+                poll.generate_video("another scene", "scene-2.mp4", ["first-model"])
+            )
+
+        self.assertEqual(get.call_count, 1)
+        self.assertTrue(poll.video_generation_unavailable)
 
     def test_video_generation_rejects_motionless_clips(self):
         clip = SimpleNamespace(
@@ -418,6 +443,12 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.calibrated_tts_rate("+10%", 40, 60.5), "-20%")
         with self.assertRaisesRegex(ValueError, "Unsupported Hindi voice rate"):
             engine.calibrated_tts_rate("fast", 60, 60)
+
+    def test_short_duration_accepts_calibration_drift_but_enforces_youtube_limit(self):
+        self.assertTrue(engine.is_youtube_short_duration(66.96))
+        self.assertTrue(engine.is_youtube_short_duration(180))
+        self.assertFalse(engine.is_youtube_short_duration(0))
+        self.assertFalse(engine.is_youtube_short_duration(180.01))
 
     async def test_voiceover_retries_and_uses_fallback_voice(self):
         requested_voices = []

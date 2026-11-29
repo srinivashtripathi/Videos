@@ -126,6 +126,10 @@ def calibrated_tts_rate(rate: str, duration: float, target_duration: float) -> s
     return f"{adjusted_rate:+d}%"
 
 
+def is_youtube_short_duration(duration: float) -> bool:
+    return 0 < duration <= 180
+
+
 def parse_env_list(var_name: str, default: str) -> list[str]:
     raw = os.getenv(var_name, default)
     return [item.strip() for item in raw.split(",") if item.strip()]
@@ -138,6 +142,7 @@ class PollinationsHub:
         self.api_key = api_key
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self.catalog = self._discover_all_models()
+        self.video_generation_unavailable = False
 
     def _extract_model_ids(self, payload) -> list[str]:
         items = payload.get("data", []) if isinstance(payload, dict) else payload
@@ -313,6 +318,9 @@ class PollinationsHub:
         duration: int = 5,
         reference_image_url: str | None = None,
     ) -> str | None:
+        if getattr(self, "video_generation_unavailable", False):
+            return None
+
         encoded = urllib.parse.quote(motion_prompt)
         models = self.build_chain("video", preferred, max_models=5)
 
@@ -351,6 +359,15 @@ class PollinationsHub:
                     os.replace(temp_path, out_path)
                     print(f"[Pollinations Video/{mode_tag}] Success: {out_path}")
                     return out_path
+                except requests.HTTPError as e:
+                    if getattr(e.response, "status_code", None) == 402:
+                        self.video_generation_unavailable = True
+                        print(
+                            "[Pollinations Video] Provider returned HTTP 402; "
+                            "skipping further video-model attempts for this run."
+                        )
+                        return None
+                    print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
                 except Exception as e:
                     print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
                 finally:
@@ -1683,7 +1700,7 @@ async def main():
     parser.add_argument(
         "--profile",
         choices=["full-video", "hybrid", "budget"],
-        default="full-video",
+        default="hybrid",
         help="full-video = require AI-generated motion in every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
     )
     parser.add_argument("--export-3d", action="store_true", help="Also generate a 3D .glb asset")
@@ -1719,10 +1736,17 @@ async def main():
         if sg.min_duration <= dur <= sg.max_duration:
             break
         if attempt == 2:
-            raise RuntimeError(
-                f"Voiceover duration {dur:.2f}s is still outside the required "
-                f"{sg.min_duration:.0f}-{sg.max_duration:.0f}s after calibration."
+            if not is_youtube_short_duration(dur):
+                raise RuntimeError(
+                    f"Voiceover duration {dur:.2f}s is outside YouTube Shorts' "
+                    "valid 1-180 second range after calibration."
+                )
+            print(
+                f"::warning::Voiceover is {dur:.2f}s, outside the preferred "
+                f"{sg.min_duration:.0f}-{sg.max_duration:.0f}s target, but valid for a YouTube Short; "
+                "continuing to render."
             )
+            break
         target_duration = (sg.min_duration + sg.max_duration) / 2
         adjusted_rate = calibrated_tts_rate(sg.hindi_rate, dur, target_duration)
         if adjusted_rate != sg.hindi_rate:
