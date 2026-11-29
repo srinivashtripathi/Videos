@@ -454,17 +454,87 @@ class APISafeguardManager:
 
 class PeakTrendCrawler:
     """
-    Multi-source peak viral crawler:
-    1. Live Google Trends India & Global RSS (/trending/rss) weighted by approx_traffic
-    2. Google News India RSS (Top Stories, Science, Technology)
-    3. Reddit India & Global viral hubs scored by upvote velocity
-    4. Deduplication memory (used_topics.json) + Pollinations Embeddings + Claude viral selector
+    Multi-source topic discovery spanning history, science, technology, culture,
+    nature, internet culture, and human stories.
     """
 
     NICHE_ANCHOR = (
-        "mind-blowing mystery, viral Indian pop culture twist, shocking science discovery, "
-        "survival adventure, AI drama, or bizarre real-life curiosity perfect for an animated story"
+        "fascinating stories from world and Indian history, archaeology, science, space, nature, "
+        "technology, internet culture, arts, and remarkable human experiences; accurate, explainable, "
+        "well-sourced topics with a compelling story"
     )
+    DOMAIN_KEYWORDS = {
+        "history": (
+            "history", "historical", "ancient", "archaeology", "archaeological", "civilization",
+            "civilisation", "empire", "emperor", "dynasty", "artifact", "artefact", "ruins",
+            "medieval", "century", "centuries", "war", "revolution", "historian", "heritage",
+            "kingdom", "fossil", "excavation", "unesco",
+        ),
+        "science": (
+            "science", "scientist", "research", "study", "discovery", "discovered", "experiment",
+            "physics", "biology", "chemistry", "medical", "medicine", "health", "nasa", "space",
+            "planet", "astronomy", "ocean", "climate", "species", "animal", "nature", "wildlife",
+            "environment", "earthquake", "volcano",
+        ),
+        "technology": (
+            "technology", "tech", "artificial intelligence", " ai ", "robot", "robotics", "software",
+            "computer", "internet", "cyber", "digital", "app", "startup", "gadget", "invention",
+            "inventor", "engineering",
+        ),
+        "internet_culture": (
+            "viral", "meme", "reddit", "youtube", "tiktok", "instagram", "internet culture",
+            "social media", "online trend", "streamer", "influencer", "creator",
+        ),
+        "arts_and_culture": (
+            "culture", "cultural", "music", "film", "movie", "art", "artist", "book", "literature",
+            "language", "festival", "tradition", "fashion", "food", "museum",
+        ),
+        "human_stories": (
+            "survivor", "survived", "survival", "rescued", "rescue", "missing", "journey",
+            "record-breaking", "record breaking", "community", "mystery", "unusual", "incredible",
+            "people", "family",
+        ),
+    }
+
+    @staticmethod
+    def _infer_domain(title: str, source: str = "") -> str:
+        text = f"{source.lower()} {title.lower()}"
+
+        def matches_domain(domain):
+            return any(
+                re.search(rf"(?<!\w){re.escape(keyword.strip())}(?!\w)", text)
+                for keyword in PeakTrendCrawler.DOMAIN_KEYWORDS[domain]
+            )
+
+        if matches_domain("history"):
+            return "history"
+        for domain in (
+            "science",
+            "technology",
+            "internet_culture",
+            "arts_and_culture",
+            "human_stories",
+        ):
+            if matches_domain(domain):
+                return domain
+        return "world_and_current_events"
+
+    @staticmethod
+    def _diverse_shortlist(candidates: list[dict], limit: int = 8) -> list[dict]:
+        shortlist = []
+        selected_domains = set()
+        for item in candidates:
+            if item["domain"] not in selected_domains:
+                shortlist.append(item)
+                selected_domains.add(item["domain"])
+            if len(shortlist) == limit:
+                return shortlist
+        for item in candidates:
+            if item not in shortlist:
+                shortlist.append(item)
+            if len(shortlist) == limit:
+                break
+        return shortlist
 
     @staticmethod
     def _load_used_topics() -> set[str]:
@@ -529,12 +599,26 @@ class PeakTrendCrawler:
     @staticmethod
     def _fetch_google_news_india() -> list[dict]:
         feeds = [
-            "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
-            "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=en-IN&gl=IN&ceid=IN:en",
-            "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
+            ("https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en", "world_and_current_events"),
+            (
+                "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=en-IN&gl=IN&ceid=IN:en",
+                "science",
+            ),
+            (
+                "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
+                "technology",
+            ),
+            (
+                "https://news.google.com/rss/search?q=history+OR+archaeology+OR+ancient+civilization&hl=en-IN&gl=IN&ceid=IN:en",
+                "history",
+            ),
+            (
+                "https://news.google.com/rss/search?q=internet+culture+OR+viral+trend+OR+unusual+human+story&hl=en-IN&gl=IN&ceid=IN:en",
+                "internet_culture",
+            ),
         ]
         candidates = []
-        for url in feeds:
+        for url, feed_domain in feeds:
             try:
                 r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
                 r.raise_for_status()
@@ -546,7 +630,8 @@ class PeakTrendCrawler:
                         candidates.append(
                             {
                                 "title": clean_title,
-                                "source": "GoogleNews-IN",
+                                "source": f"GoogleNews-IN-{feed_domain}",
+                                "domain": feed_domain,
                                 "base_score": 65.0 - idx * 4.0,
                             }
                         )
@@ -557,12 +642,16 @@ class PeakTrendCrawler:
     @staticmethod
     def _fetch_reddit_velocity() -> list[dict]:
         subreddits = [
-            ("indiasocial", 1.3),
-            ("india", 1.2),
-            ("Damnthatsinteresting", 1.25),
+            ("AskHistorians", 1.35),
+            ("IndianHistory", 1.3),
+            ("history", 1.25),
+            ("science", 1.25),
+            ("space", 1.2),
+            ("technology", 1.15),
+            ("Damnthatsinteresting", 1.2),
             ("todayilearned", 1.2),
-            ("AskReddit", 1.15),
-            ("UnresolvedMysteries", 1.3),
+            ("indiasocial", 1.15),
+            ("UnresolvedMysteries", 1.1),
         ]
         candidates = []
         now = datetime.now(timezone.utc).timestamp()
@@ -585,7 +674,12 @@ class PeakTrendCrawler:
                     velocity = ups / age_hrs
                     score = math.log10(velocity + 10.0) * 30.0 * boost
                     candidates.append(
-                        {"title": title, "source": f"r/{sub}", "base_score": score}
+                        {
+                            "title": title,
+                            "source": f"r/{sub}",
+                            "domain": PeakTrendCrawler._infer_domain(title, sub),
+                            "base_score": score,
+                        }
                     )
             except Exception:
                 continue
@@ -609,13 +703,25 @@ class PeakTrendCrawler:
             if len(key) < 12 or key in seen or key in used:
                 continue
             seen.add(key)
+            item.setdefault("domain", PeakTrendCrawler._infer_domain(item["title"], item["source"]))
             pool.append(item)
 
         if not pool:
             return "एक रहस्यमयी गहरा समुद्र जहाँ इंसान आज तक नहीं पहुँच पाया"
 
         pool.sort(key=lambda x: x["base_score"], reverse=True)
-        top_pool = pool[:18]
+        # Keep high-signal stories while making sure trend-heavy feeds cannot crowd
+        # history, science, or other domains out of the editor's candidate set.
+        top_pool = []
+        domain_counts = {}
+        for item in pool:
+            domain = item["domain"]
+            if domain_counts.get(domain, 0) >= 5:
+                continue
+            top_pool.append(item)
+            domain_counts[domain] = domain_counts.get(domain, 0) + 1
+            if len(top_pool) == 30:
+                break
 
         titles = [item["title"] for item in top_pool]
         vectors = sg.poll.embed_texts([PeakTrendCrawler.NICHE_ANCHOR] + titles, sg.prefs["embeddings"])
@@ -630,15 +736,19 @@ class PeakTrendCrawler:
                 item["final_score"] = item["base_score"]
 
         top_pool.sort(key=lambda x: x["final_score"], reverse=True)
-        shortlist = top_pool[:8]
+        shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
 
         shortlist_text = "\n".join(
-            f"{i + 1}. [{c['source']}] {c['title']}" for i, c in enumerate(shortlist)
+            f"{i + 1}. [Domain: {c['domain']} | Source: {c['source']}] {c['title']}"
+            for i, c in enumerate(shortlist)
         )
         selector_prompt = (
-            "Pick the SINGLE best topic below to turn into a viral 60-second Hindi Studio Ghibli "
-            "stickman storytelling Short (avoid dry politics or boring sports scores; prioritize "
-            "curiosity, shock, mystery, psychology, science, survival, or gripping human stories).\n"
+            "You select topics for Story Tellers, a factual, entertaining short-story channel. "
+            "Pick the strongest accurate, story-worthy topic from the list for a 60-second Hindi animated Short. "
+            "Choose from history, science, technology, internet culture, arts and culture, nature, or remarkable "
+            "human stories; favor variety across domains over repeatedly choosing the same kind of trend. "
+            "Avoid unsupported rumors, outrage bait, and routine political or sports-score headlines. "
+            "Do not invent facts. Give a compelling angle that clearly distinguishes confirmed facts from dramatization.\n"
             f"Topics:\n{shortlist_text}\n"
             'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short compelling Hindi story angle"}'
         )
@@ -662,7 +772,10 @@ class PeakTrendCrawler:
             idx = max(0, min(len(shortlist) - 1, int(picked.get("chosen_index", 1)) - 1))
             chosen_title = shortlist[idx]["title"]
             chosen_angle = picked.get("viral_hindi_angle") or chosen_title
-            print(f"[Crawler] Peak Winner [{shortlist[idx]['source']}]: {chosen_title}")
+            print(
+                f"[Crawler] Peak Winner [{shortlist[idx]['domain']} / {shortlist[idx]['source']}]: "
+                f"{chosen_title}"
+            )
             print(f"[Crawler] Viral Angle: {chosen_angle}")
         except Exception as e:
             print(f"[Crawler] Selector fallback ({e}): using top ranked trend.")
@@ -682,7 +795,7 @@ class IntelligenceCore:
 
         n_scenes = self.sg.target_scenes
         prompt = f"""
-You are an expert Hindi YouTube Shorts thriller storyteller and retention writer.
+You are the Hindi story writer for Story Tellers, a channel sharing fascinating stories from history, science, technology, nature, internet culture, arts, and human experience.
 Create an original, ADDICTIVE, suspenseful, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
 TOPIC: {topic}
 
@@ -694,7 +807,7 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 5. Retention: Use short, punchy spoken sentences. Every few seconds reveal a new clue, obstacle, or consequence. Build at least 3 escalating, logically connected twists; each twist must change what the viewer believes, not just announce "another twist."
 6. Suspense: Hold back the key explanation until the climax. Use concrete sensory details and rising stakes, but keep the plot easy to follow on first listen. Remove filler, repetition, and unrelated subplots.
 7. Payoff and loop: Resolve the central mystery with a surprising but fair reveal that pays off an earlier clue. End with a short line that flows naturally back into the opening hook.
-8. Accuracy: Do not invent real-world facts or present fiction as verified news. When the topic is factual, use only information given in the topic and frame invented story events as fiction.
+8. Accuracy: Treat factual history, science, and current events responsibly. Do not invent dates, quotes, discoveries, or other real-world facts, and never present fiction as verified news. Build the story around established facts in the topic; clearly frame any imagined dialogue, characters, or scene details as dramatization.
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
