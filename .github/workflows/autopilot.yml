@@ -1,4 +1,4 @@
-name: Autonomous All-Pollinations Ghibli Pipeline
+name: Twice-daily YouTube Shorts
 
 on:
   schedule:
@@ -19,7 +19,7 @@ on:
           - budget
 
 jobs:
-  render:
+  generate-and-upload:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,20 +37,30 @@ jobs:
       - name: Install Python Packages
         run: pip install -r requirements.txt
 
-      - name: Execute All-Pollinations Engine
+      - name: Generate video
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          PROFILE: ${{ github.event.inputs.profile || 'hybrid' }}
+          CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
-          PROFILE="${{ github.event.inputs.profile || 'hybrid' }}"
-          if [ -n "${{ github.event.inputs.custom_prompt }}" ]; then
-            python engine.py --profile "$PROFILE" --prompt "${{ github.event.inputs.custom_prompt }}"
+          if [ -n "$CUSTOM_PROMPT" ]; then
+            python engine.py --profile "$PROFILE" --prompt "$CUSTOM_PROMPT"
           else
             python engine.py --profile "$PROFILE"
           fi
 
-      - name: Upload Rendered Short
+      - name: Upload video to YouTube (private)
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python youtube_uploader.py
+
+      - name: Save rendered video artifact
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ghibli-stickman-short
-          path: final.mp4
+          path: final_hindi_short.mp4
+          if-no-files-found: ignore

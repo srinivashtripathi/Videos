@@ -1,0 +1,25 @@
+# Twice-daily YouTube Shorts
+
+The GitHub Actions workflow in `.github/workflows/autopilot.yml` runs the existing video-generation engine at **08:00 and 20:00 UTC every day**. GitHub Actions cron schedules use UTC. Each generated Short is uploaded to YouTube with **private** visibility; the rendered MP4 is also retained as a workflow artifact.
+
+## Repository setup
+
+Add these repository Actions secrets under **Settings → Secrets and variables → Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `POLLINATIONS_API_KEY` | API key required by the generation engine |
+| `YOUTUBE_CLIENT_ID` | OAuth 2.0 client ID for a Google Cloud OAuth client |
+| `YOUTUBE_CLIENT_SECRET` | Matching OAuth client secret |
+| `YOUTUBE_REFRESH_TOKEN` | Refresh token authorized for YouTube uploads |
+| `CLAUDE_API_KEY` | Optional; used for Claude-assisted recovery |
+
+In Google Cloud, enable **YouTube Data API v3**, configure the OAuth consent screen, and create an OAuth client. For a refresh token, put the downloaded client configuration in the repository root as `client_secret.json` (it is git-ignored), install the packages from `requirements.txt`, and run:
+
+```shell
+python get_refresh_token.py
+```
+
+Save the printed refresh token as `YOUTUBE_REFRESH_TOKEN`; use the matching client ID and secret from the downloaded OAuth configuration for the other two YouTube secrets. Keep all credentials in GitHub Secrets, not in the repository. OAuth consent-screen testing mode can cause refresh tokens to expire; configure the consent screen appropriately for ongoing automation.
+
+You can start a run manually from **Actions → Twice-daily YouTube Shorts → Run workflow**, optionally supplying a custom topic and generation profile. Scheduled runs use the `hybrid` profile and automatically select a topic. Uploads remain private; change the code only if you intentionally want another visibility level.
