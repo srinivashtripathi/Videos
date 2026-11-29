@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from youtube_uploader import (
-    YOUTUBE_SCOPES,
     credentials_from_environment,
     load_metadata,
     make_video_body,
@@ -23,7 +22,7 @@ class YouTubeUploaderTests(unittest.TestCase):
         self.assertEqual(body["status"], {"privacyStatus": "public"})
         self.assertEqual(body["snippet"]["title"], "Short #Shorts")
 
-    def test_credentials_include_scope_for_changing_existing_video_privacy(self):
+    def test_credentials_use_scopes_granted_to_refresh_token(self):
         with patch.dict(
             os.environ,
             {
@@ -34,7 +33,7 @@ class YouTubeUploaderTests(unittest.TestCase):
         ):
             credentials = credentials_from_environment()
 
-        self.assertEqual(tuple(credentials.scopes), YOUTUBE_SCOPES)
+        self.assertIsNone(credentials.scopes)
 
     def test_publish_video_updates_only_status_to_public(self):
         with (
