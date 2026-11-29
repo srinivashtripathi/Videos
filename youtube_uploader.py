@@ -76,7 +76,7 @@ def upload_video(video_path: Path, metadata_path: Path) -> str:
 
     response = None
     while response is None:
-        status, response = request.next_chunk()
+        status, response = request.next_chunk(num_retries=5)
         if status:
             print(f"YouTube upload progress: {status.progress() * 100:.0f}%")
 
