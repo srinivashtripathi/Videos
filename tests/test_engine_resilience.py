@@ -2,11 +2,13 @@ import asyncio
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import edge_tts
+from PIL import Image
 
 import engine
 
@@ -34,6 +36,67 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             [item["domain"] for item in shortlist],
             ["science", "history", "internet_culture", "arts_and_culture"],
         )
+
+    def test_video_generation_rejects_landscape_model_output_and_fails_over(self):
+        class FakeVideoClip:
+            def __init__(self, path, width, height):
+                self.duration = 5
+                self.w = width
+                self.h = height
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        rejected_clip = FakeVideoClip("unused", 1920, 1080)
+        accepted_clip = FakeVideoClip("unused", 720, 1280)
+        poll = object.__new__(engine.PollinationsHub)
+        poll.catalog = {"video": ["first-model", "second-model"]}
+        poll.headers = {}
+        response = SimpleNamespace(
+            content=b"x" * 30000,
+            headers={"Content-Type": "video/mp4"},
+            raise_for_status=lambda: None,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "scene.mp4"
+            with (
+                patch("engine.requests.get", return_value=response) as get,
+                patch(
+                    "engine.VideoFileClip",
+                    side_effect=[rejected_clip, accepted_clip],
+                ),
+            ):
+                result = poll.generate_video("explorer runs", str(output_path), [])
+
+            self.assertEqual(result, str(output_path))
+            self.assertEqual(output_path.read_bytes(), response.content)
+            self.assertEqual(get.call_count, 2)
+            self.assertTrue(rejected_clip.closed)
+            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
+
+    def test_image_generation_validates_and_normalizes_image_payload(self):
+        image_bytes = BytesIO()
+        Image.effect_noise((512, 768), 80).convert("RGB").save(image_bytes, format="PNG")
+        response = SimpleNamespace(
+            content=image_bytes.getvalue(),
+            headers={"Content-Type": "image/png"},
+            raise_for_status=lambda: None,
+        )
+        poll = object.__new__(engine.PollinationsHub)
+        poll.catalog = {"image": ["image-model"]}
+        poll.headers = {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "scene.jpg"
+            with patch("engine.requests.get", return_value=response):
+                result = poll.generate_image("3D animated forest", str(output_path), [])
+
+            self.assertEqual(result, str(output_path))
+            with Image.open(output_path) as generated_image:
+                self.assertEqual(generated_image.format, "JPEG")
+                self.assertEqual(generated_image.size, (512, 768))
 
     def test_anthropic_response_skips_thinking_blocks(self):
         response = SimpleNamespace(
