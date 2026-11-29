@@ -1,7 +1,10 @@
 from google_auth_oauthlib.flow import InstalledAppFlow
 
-# The scope required to upload videos to YouTube
-SCOPES = ['https://www.googleapis.com/auth/youtube.upload']
+# Upload permission plus permission to change privacy on existing videos.
+SCOPES = [
+    'https://www.googleapis.com/auth/youtube.upload',
+    'https://www.googleapis.com/auth/youtube.force-ssl',
+]
 
 def main():
     # Load the credentials downloaded from Google Cloud Console

@@ -36,7 +36,7 @@ def load_metadata(path: Path) -> dict:
 def make_video_body(metadata: dict) -> dict:
     return {
         "snippet": metadata,
-        "status": {"privacyStatus": "private"},
+        "status": {"privacyStatus": "public"},
     }
 
 
@@ -91,12 +91,34 @@ def upload_video(video_path: Path, metadata_path: Path) -> str:
     return video_id
 
 
+def publish_video(video_id: str) -> str:
+    if not video_id.strip():
+        raise ValueError("A YouTube video ID is required.")
+
+    from googleapiclient.discovery import build
+
+    youtube = build("youtube", "v3", credentials=credentials_from_environment(), cache_discovery=False)
+    youtube.videos().update(
+        part="status",
+        body={"id": video_id, "status": {"privacyStatus": "public"}},
+    ).execute()
+    print(f"Set YouTube video to public: https://www.youtube.com/watch?v={video_id}")
+    return video_id
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Upload the generated video to YouTube privately.")
+    parser = argparse.ArgumentParser(description="Upload videos to YouTube publicly.")
     parser.add_argument("--video", type=Path, default=Path("final_hindi_short.mp4"))
     parser.add_argument("--metadata", type=Path, default=Path("video_meta.json"))
+    parser.add_argument(
+        "--publish-video-id",
+        help="Set an existing YouTube video's visibility to public without uploading another video.",
+    )
     args = parser.parse_args()
-    upload_video(args.video, args.metadata)
+    if args.publish_video_id:
+        publish_video(args.publish_video_id)
+    else:
+        upload_video(args.video, args.metadata)
 
 
 if __name__ == "__main__":

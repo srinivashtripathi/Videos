@@ -17,6 +17,10 @@ on:
           - hybrid
           - full-video
           - budget
+      existing_video_id:
+        description: 'Publish an existing YouTube video by ID instead of generating a new one'
+        type: string
+        required: false
 
 jobs:
   generate-and-upload:
@@ -30,14 +34,21 @@ jobs:
           python-version: '3.11'
 
       - name: Install System Dependencies
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick
 
       - name: Install Python Packages
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         run: pip install -r requirements.txt
 
+      - name: Install YouTube publishing dependencies
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
+        run: pip install google-api-python-client google-auth google-auth-oauthlib
+
       - name: Generate video
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
@@ -50,16 +61,26 @@ jobs:
             python engine.py --profile "$PROFILE"
           fi
 
-      - name: Upload video to YouTube (private)
+      - name: Upload video to YouTube (public)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '' }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_uploader.py
 
+      - name: Make existing YouTube video public
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.existing_video_id != '' }}
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          EXISTING_VIDEO_ID: ${{ inputs.existing_video_id }}
+        run: python youtube_uploader.py --publish-video-id "$EXISTING_VIDEO_ID"
+
       - name: Save rendered video artifact
         uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.existing_video_id == '') }}
         with:
           name: ghibli-stickman-short
           path: final_hindi_short.mp4
