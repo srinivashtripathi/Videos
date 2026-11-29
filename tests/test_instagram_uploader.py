@@ -11,6 +11,7 @@ from instagram_uploader import (
     CloudinaryTemporaryVideo,
     InstagramReelsPublisher,
     cloudinary_signature,
+    cloudinary_credentials_from_environment,
     load_instagram_caption,
     main,
 )
@@ -34,6 +35,37 @@ class InstagramUploaderTests(unittest.TestCase):
             cloudinary_signature({"timestamp": "123", "public_id": "clip"}, "secret"),
             hashlib.sha1(b"public_id=clip&timestamp=123secret").hexdigest(),
         )
+
+    def test_cloudinary_credentials_parse_cloudinary_url_secret(self):
+        with patch.dict(
+            "os.environ",
+            {"CLOUDINARY_URL": "cloudinary://123%40key:s%2Fcret@my-cloud"},
+            clear=True,
+        ):
+            self.assertEqual(
+                cloudinary_credentials_from_environment(),
+                ("my-cloud", "123@key", "s/cret"),
+            )
+
+    def test_cloudinary_credentials_fall_back_to_individual_secrets(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "CLOUDINARY_CLOUD_NAME": "my-cloud",
+                "CLOUDINARY_API_KEY": "api-key",
+                "CLOUDINARY_API_SECRET": "api-secret",
+            },
+            clear=True,
+        ):
+            self.assertEqual(
+                cloudinary_credentials_from_environment(),
+                ("my-cloud", "api-key", "api-secret"),
+            )
+
+    def test_cloudinary_url_rejects_malformed_secret_value(self):
+        with patch.dict("os.environ", {"CLOUDINARY_URL": "https://not-cloudinary"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "CLOUDINARY_URL must use"):
+                cloudinary_credentials_from_environment()
 
     def test_caption_combines_title_and_description_and_caps_length(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -171,6 +203,14 @@ class InstagramUploaderTests(unittest.TestCase):
             {"fields": "user_id,username"},
         )
         post.assert_not_called()
+
+    def test_load_caption_supports_retry_artifact_without_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing_metadata = Path(directory) / "video_meta.json"
+            self.assertEqual(
+                load_instagram_caption(missing_metadata, "Dinosaur extinction #Reels"),
+                "Dinosaur extinction #Reels",
+            )
 
 
 if __name__ == "__main__":

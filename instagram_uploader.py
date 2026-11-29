@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -46,6 +47,37 @@ def _required_environment(names: tuple[str, ...]) -> dict[str, str]:
     return values
 
 
+def cloudinary_credentials_from_environment() -> tuple[str, str, str]:
+    cloudinary_url = os.environ.get("CLOUDINARY_URL", "").strip()
+    if cloudinary_url:
+        parsed = urllib.parse.urlsplit(cloudinary_url)
+        if (
+            parsed.scheme != "cloudinary"
+            or not parsed.hostname
+            or not parsed.username
+            or not parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "CLOUDINARY_URL must use cloudinary://<api_key>:<api_secret>@<cloud_name> format."
+            )
+        return (
+            parsed.hostname,
+            urllib.parse.unquote(parsed.username),
+            urllib.parse.unquote(parsed.password),
+        )
+
+    values = _required_environment(
+        ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET")
+    )
+    return (
+        values["CLOUDINARY_CLOUD_NAME"],
+        values["CLOUDINARY_API_KEY"],
+        values["CLOUDINARY_API_SECRET"],
+    )
+
+
 def cloudinary_signature(parameters: dict[str, str], api_secret: str) -> str:
     canonical = "&".join(
         f"{key}={value}" for key, value in sorted(parameters.items()) if value is not None
@@ -53,7 +85,12 @@ def cloudinary_signature(parameters: dict[str, str], api_secret: str) -> str:
     return hashlib.sha1(f"{canonical}{api_secret}".encode("utf-8")).hexdigest()
 
 
-def load_instagram_caption(metadata_path: Path) -> str:
+def load_instagram_caption(metadata_path: Path, fallback_caption: str = "") -> str:
+    if not metadata_path.is_file():
+        if fallback_caption.strip():
+            return fallback_caption.strip()[:2200]
+        raise FileNotFoundError(f"Video metadata not found: {metadata_path}")
+
     with metadata_path.open(encoding="utf-8") as metadata_file:
         metadata = json.load(metadata_file)
     if not isinstance(metadata, dict):
@@ -204,14 +241,20 @@ class InstagramReelsPublisher:
             raise ValueError("Instagram publish response did not contain a media ID.")
         return media_id
 
-    def publish(self, video_path: Path, metadata_path: Path, run_id: str = "") -> str:
+    def publish(
+        self,
+        video_path: Path,
+        metadata_path: Path,
+        run_id: str = "",
+        fallback_caption: str = "",
+    ) -> str:
         if not video_path.is_file():
             raise FileNotFoundError(f"Rendered video not found: {video_path}")
         if video_path.stat().st_size == 0:
             raise ValueError(f"Rendered video is empty: {video_path}")
 
         account = self.account()
-        caption = load_instagram_caption(metadata_path)
+        caption = load_instagram_caption(metadata_path, fallback_caption)
         public_id = f"story-tellers-reels/{run_id or uuid.uuid4().hex}"
         uploaded_to_cloudinary = False
         try:
@@ -231,21 +274,11 @@ class InstagramReelsPublisher:
 
 
 def build_publisher_from_environment() -> InstagramReelsPublisher:
-    values = _required_environment(
-        (
-            "INSTAGRAM_ACCESS_TOKEN",
-            "CLOUDINARY_CLOUD_NAME",
-            "CLOUDINARY_API_KEY",
-            "CLOUDINARY_API_SECRET",
-        )
-    )
+    access_token = _required_environment(("INSTAGRAM_ACCESS_TOKEN",))["INSTAGRAM_ACCESS_TOKEN"]
+    cloud_name, api_key, api_secret = cloudinary_credentials_from_environment()
     return InstagramReelsPublisher(
-        access_token=values["INSTAGRAM_ACCESS_TOKEN"],
-        cloudinary=CloudinaryTemporaryVideo(
-            values["CLOUDINARY_CLOUD_NAME"],
-            values["CLOUDINARY_API_KEY"],
-            values["CLOUDINARY_API_SECRET"],
-        ),
+        access_token=access_token,
+        cloudinary=CloudinaryTemporaryVideo(cloud_name, api_key, api_secret),
         graph_api_version=instagram_graph_api_version(),
     )
 
@@ -255,6 +288,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--video", type=Path, default=Path("final_hindi_short.mp4"))
     parser.add_argument("--metadata", type=Path, default=Path("video_meta.json"))
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+    parser.add_argument("--caption", default=os.environ.get("INSTAGRAM_CAPTION", ""))
     args = parser.parse_args(argv)
 
     access_token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
@@ -265,25 +299,24 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
 
-    cloudinary_names = (
-        "CLOUDINARY_CLOUD_NAME",
-        "CLOUDINARY_API_KEY",
-        "CLOUDINARY_API_SECRET",
-    )
-    missing_cloudinary = [
-        name for name in cloudinary_names if not os.environ.get(name, "").strip()
-    ]
-    if missing_cloudinary:
+    try:
+        cloudinary_credentials_from_environment()
+    except RuntimeError as error:
         account = fetch_instagram_account(access_token, instagram_graph_api_version())
         account_label = f"@{account['username']}" if account.get("username") else account["id"]
         print(f"Instagram access token is valid for {account_label}.")
         print(
-            "::warning::Instagram Reel upload skipped; configure Cloudinary GitHub Actions "
-            "secrets: " + ", ".join(missing_cloudinary)
+            "::warning::Instagram Reel upload skipped; configure the CLOUDINARY_URL "
+            "GitHub Actions secret (or the three CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET secrets)."
         )
         return
 
-    build_publisher_from_environment().publish(args.video, args.metadata, args.run_id)
+    build_publisher_from_environment().publish(
+        args.video,
+        args.metadata,
+        args.run_id,
+        fallback_caption=args.caption,
+    )
 
 
 if __name__ == "__main__":
