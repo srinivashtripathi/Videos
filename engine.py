@@ -27,6 +27,10 @@ from moviepy.editor import (
 import moviepy.video.fx.all as vfx
 import moviepy.audio.fx.all as afx
 
+CLAUDE_JSON_MAX_TOKENS = 8192
+CLAUDE_SELECTOR_MAX_TOKENS = 1024
+
+
 load_dotenv()
 
 POLLINATIONS_BASE = "https://gen.pollinations.ai"
@@ -46,15 +50,34 @@ def clean_json_response(raw_text: str) -> dict:
 
 
 def anthropic_response_text(response) -> str:
-    text_blocks = [
-        block.text.strip()
-        for block in response.content
-        if getattr(block, "type", None) == "text"
-        and isinstance(getattr(block, "text", None), str)
-        and block.text.strip()
-    ]
+    content = getattr(response, "content", None)
+    if content is None and isinstance(response, dict):
+        content = response.get("content", [])
+    content = content or []
+    text_blocks = []
+    for block in content:
+        if isinstance(block, dict):
+            block_type = block.get("type")
+            text = block.get("text")
+        else:
+            block_type = getattr(block, "type", None)
+            text = getattr(block, "text", None)
+        if block_type == "text" and isinstance(text, str) and text.strip():
+            text_blocks.append(text.strip())
     if not text_blocks:
-        raise ValueError("Claude response did not contain a text block.")
+        block_types = [
+            block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+            for block in content
+        ]
+        stop_reason = (
+            response.get("stop_reason")
+            if isinstance(response, dict)
+            else getattr(response, "stop_reason", None)
+        )
+        raise ValueError(
+            "Claude response did not contain a text block "
+            f"(stop_reason={stop_reason!r}, block_types={block_types!r})."
+        )
     return "\n".join(text_blocks)
 
 
@@ -383,7 +406,7 @@ class ClaudeHealer:
             try:
                 res = self.client.messages.create(
                     model=self.model,
-                    max_tokens=2200,
+                    max_tokens=CLAUDE_JSON_MAX_TOKENS,
                     messages=[{"role": "user", "content": prompt}],
                 )
                 return clean_json_response(anthropic_response_text(res))
@@ -410,7 +433,7 @@ class ClaudeHealer:
             try:
                 res = self.client.messages.create(
                     model=self.model,
-                    max_tokens=2200,
+                    max_tokens=CLAUDE_JSON_MAX_TOKENS,
                     messages=[{"role": "user", "content": prompt}],
                 )
                 text = anthropic_response_text(res)
@@ -816,7 +839,7 @@ class PeakTrendCrawler:
                 client = anthropic.Anthropic(api_key=sg.claude_key)
                 res = client.messages.create(
                     model=sg.claude_model,
-                    max_tokens=250,
+                    max_tokens=CLAUDE_SELECTOR_MAX_TOKENS,
                     messages=[{"role": "user", "content": selector_prompt}],
                 )
                 picked = clean_json_response(anthropic_response_text(res))
@@ -883,7 +906,7 @@ Return ONLY raw JSON with keys:
             print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
             res = self.claude.messages.create(
                 model=self.sg.claude_model,
-                max_tokens=2200,
+                max_tokens=CLAUDE_JSON_MAX_TOKENS,
                 messages=[{"role": "user", "content": prompt}],
             )
             return clean_json_response(anthropic_response_text(res))

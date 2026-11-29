@@ -108,10 +108,23 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(engine.anthropic_response_text(response), '{"script": "A story"}')
 
-    def test_anthropic_response_requires_a_text_block(self):
-        response = SimpleNamespace(content=[SimpleNamespace(type="thinking")])
+    def test_anthropic_response_reads_mapping_blocks(self):
+        response = {
+            "content": [
+                {"type": "thinking", "thinking": "draft"},
+                {"type": "text", "text": "  A story  "},
+            ]
+        }
 
-        with self.assertRaisesRegex(ValueError, "did not contain a text block"):
+        self.assertEqual(engine.anthropic_response_text(response), "A story")
+
+    def test_anthropic_response_requires_a_text_block(self):
+        response = SimpleNamespace(
+            content=[SimpleNamespace(type="thinking")],
+            stop_reason="max_tokens",
+        )
+
+        with self.assertRaisesRegex(ValueError, "stop_reason='max_tokens'.*block_types"):
             engine.anthropic_response_text(response)
 
     def test_tts_rate_calibration_targets_duration_and_enforces_safe_bounds(self):
