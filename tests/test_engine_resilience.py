@@ -16,7 +16,7 @@ import engine
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
-    def test_nvidia_configuration_uses_kimi_and_claude(self):
+    def test_nvidia_configuration_uses_current_text_model_and_claude(self):
         with (
             patch.dict(
                 os.environ,
@@ -36,7 +36,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(safeguards.claude_model, "claude-sonnet-5-5")
         self.assertEqual(
             safeguards.prefs["text"],
-            ["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"],
+            ["mistralai/mistral-large-3-675b-instruct-2512"],
         )
         self.assertNotIn("poll", safeguards.__dict__)
 
@@ -71,7 +71,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[REDACTED]", str(error.exception))
         self.assertNotIn("test-key", str(error.exception))
 
-    def test_nvidia_chat_tries_next_configured_kimi_model(self):
+    def test_nvidia_chat_tries_next_configured_text_model(self):
         retired_response = engine.requests.Response()
         retired_response.status_code = 410
         retired_response._content = b"model unavailable"
@@ -83,7 +83,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         )
         hub = engine.NvidiaBuildHub(
             "test-key",
-            ["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"],
+            ["moonshotai/kimi-k2.6", "mistralai/mistral-large-3-675b-instruct-2512"],
             "https://image.test",
         )
 
@@ -94,14 +94,14 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             result = hub.chat_json(
                 "system",
                 "topic",
-                ["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"],
+                ["moonshotai/kimi-k2.6", "mistralai/mistral-large-3-675b-instruct-2512"],
             )
 
         self.assertEqual(result, {"ok": True})
         self.assertEqual(post.call_count, 2)
         self.assertEqual(
             post.call_args_list[1].kwargs["json"]["model"],
-            "moonshotai/kimi-k2.5",
+            "mistralai/mistral-large-3-675b-instruct-2512",
         )
 
     def test_nvidia_enrichment_falls_back_to_claude(self):
@@ -492,6 +492,39 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             with Image.open(output_path) as generated_image:
                 self.assertEqual(generated_image.format, "JPEG")
                 self.assertEqual(generated_image.size, (512, 768))
+
+    def test_nvidia_flux3_not_found_falls_back_to_flux2(self):
+        image_bytes = BytesIO()
+        Image.effect_noise((512, 768), 80).convert("RGB").save(image_bytes, format="PNG")
+        encoded_image = engine.base64.b64encode(image_bytes.getvalue()).decode("ascii")
+        not_found = engine.requests.Response()
+        not_found.status_code = 404
+        not_found._content = b"endpoint not found"
+        image_response = SimpleNamespace(
+            json=lambda: {"artifacts": [{"base64": encoded_image, "finishReason": "SUCCESS"}]},
+            raise_for_status=lambda: None,
+        )
+        nvidia = engine.NvidiaBuildHub(
+            "test-key",
+            ["mistralai/mistral-large-3-675b-instruct-2512"],
+            "https://image.test/flux3",
+            image_fallback_endpoint="https://image.test/flux2",
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "scene.jpg"
+            with patch(
+                "engine.requests.post",
+                side_effect=[not_found, image_response],
+            ) as post:
+                result = nvidia.generate_image("3D animated forest", str(output_path))
+
+            self.assertEqual(result, str(output_path))
+            self.assertEqual(post.call_args_list[0].args[0], "https://image.test/flux3")
+            self.assertEqual(post.call_args_list[1].args[0], "https://image.test/flux2")
+            self.assertEqual(post.call_args_list[0].kwargs["json"]["steps"], 50)
+            self.assertEqual(post.call_args_list[1].kwargs["json"]["steps"], 4)
+            self.assertEqual(post.call_args_list[1].kwargs["json"]["mode"], "Image Generation")
 
     def test_anthropic_response_skips_thinking_blocks(self):
         response = SimpleNamespace(

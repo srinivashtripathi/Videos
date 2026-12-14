@@ -36,6 +36,7 @@ load_dotenv()
 
 NVIDIA_CHAT_BASE = "https://integrate.api.nvidia.com/v1"
 NVIDIA_IMAGE_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein"
+NVIDIA_IMAGE_FALLBACK_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b"
 CANVAS_SIZE = (1080, 1920)
 USED_TOPICS_FILE = "used_topics.json"
 META_OUTPUT_FILE = "video_meta.json"
@@ -137,7 +138,7 @@ def parse_env_list(var_name: str, default: str) -> list[str]:
 
 
 class NvidiaBuildHub:
-    """NVIDIA Build clients for Kimi chat completions and FLUX.3 image generation."""
+    """NVIDIA Build clients for text refinement and FLUX image generation."""
 
     def __init__(
         self,
@@ -145,11 +146,13 @@ class NvidiaBuildHub:
         text_models: list[str],
         image_endpoint: str,
         chat_base_url: str = NVIDIA_CHAT_BASE,
+        image_fallback_endpoint: str = NVIDIA_IMAGE_FALLBACK_ENDPOINT,
     ):
         self.api_key = api_key.strip()
         self.text_models = text_models
         self.image_endpoint = image_endpoint
         self.chat_base_url = chat_base_url
+        self.image_fallback_endpoint = image_fallback_endpoint
         self.headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -171,7 +174,7 @@ class NvidiaBuildHub:
                             {"role": "user", "content": user_payload},
                         ],
                         "max_tokens": 4096,
-                        "temperature": 0.3,
+                        "temperature": 0.1,
                         "stream": False,
                     },
                     timeout=120,
@@ -201,20 +204,42 @@ class NvidiaBuildHub:
         raise RuntimeError(f"All configured NVIDIA chat models failed: {last_error}")
 
     def generate_image(self, prompt: str, out_path: str) -> str:
-        print("[NVIDIA Build Image] Generating vertical keyframe with FLUX.3...")
-        response = requests.post(
-            self.image_endpoint,
-            headers=self.headers,
-            json={
-                "prompt": prompt,
-                "width": 768,
-                "height": 1344,
-                "steps": 50,
-                "seed": 0,
-            },
-            timeout=180,
-        )
-        response.raise_for_status()
+        endpoints = list(dict.fromkeys((self.image_endpoint, self.image_fallback_endpoint)))
+        for endpoint_index, endpoint in enumerate(endpoints):
+            fallback = endpoint_index > 0
+            print(
+                "[NVIDIA Build Image] Generating vertical keyframe with "
+                f"{'FLUX.2 Klein fallback' if fallback else 'FLUX.3'}..."
+            )
+            response = requests.post(
+                endpoint,
+                headers=self.headers,
+                json={
+                    "mode": "Image Generation",
+                    "prompt": prompt,
+                    "width": 768,
+                    "height": 1344,
+                    "steps": 4 if fallback else 50,
+                    "seed": 0,
+                },
+                timeout=180,
+            )
+            try:
+                response.raise_for_status()
+            except requests.HTTPError as error:
+                detail = getattr(response, "text", "")[:500]
+                if self.api_key:
+                    detail = detail.replace(self.api_key, "[REDACTED]")
+                if response.status_code in {404, 410} and endpoint_index < len(endpoints) - 1:
+                    print(
+                        f"[NVIDIA Build Image] FLUX.3 endpoint returned HTTP {response.status_code}; "
+                        "trying FLUX.2 Klein."
+                    )
+                    continue
+                raise RuntimeError(
+                    f"NVIDIA image endpoint returned HTTP {response.status_code}: {detail}"
+                ) from error
+            break
         payload = response.json()
         artifacts = payload.get("artifacts", [])
         artifact = artifacts[0] if artifacts and isinstance(artifacts[0], dict) else None
@@ -595,7 +620,7 @@ class ClaudeHealer:
                 )
                 return clean_json_response(anthropic_response_text(res))
             except Exception as e:
-                print(f"[Healer] Claude calibrate failed ({e}); trying NVIDIA Kimi...")
+                print(f"[Healer] Claude calibrate failed ({e}); trying NVIDIA Build text model...")
         return self.nvidia_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
@@ -623,7 +648,7 @@ class ClaudeHealer:
                 text = anthropic_response_text(res)
                 return clean_json_response(text) if expect_json else text
             except Exception as e:
-                print(f"[Healer] Direct Claude failed ({e}); using NVIDIA Kimi...")
+                print(f"[Healer] Direct Claude failed ({e}); using NVIDIA Build text model...")
 
         if expect_json:
             try:
@@ -682,7 +707,7 @@ class APISafeguardManager:
         self.prefs = {
             "text": parse_env_list(
                 "NVIDIA_TEXT_MODELS",
-                "moonshotai/kimi-k2.6,moonshotai/kimi-k2.5",
+                "mistralai/mistral-large-3-675b-instruct-2512",
             ),
         }
         nvidia_chat_base = os.getenv("NVIDIA_CHAT_BASE_URL", NVIDIA_CHAT_BASE).rstrip("/")
@@ -693,11 +718,22 @@ class APISafeguardManager:
         parsed_image_endpoint = urllib.parse.urlparse(nvidia_image_endpoint)
         if parsed_image_endpoint.scheme != "https" or not parsed_image_endpoint.netloc:
             raise ValueError("NVIDIA_IMAGE_ENDPOINT must be a valid HTTPS URL.")
+        nvidia_image_fallback_endpoint = os.getenv(
+            "NVIDIA_IMAGE_FALLBACK_ENDPOINT",
+            NVIDIA_IMAGE_FALLBACK_ENDPOINT,
+        )
+        parsed_image_fallback_endpoint = urllib.parse.urlparse(nvidia_image_fallback_endpoint)
+        if (
+            parsed_image_fallback_endpoint.scheme != "https"
+            or not parsed_image_fallback_endpoint.netloc
+        ):
+            raise ValueError("NVIDIA_IMAGE_FALLBACK_ENDPOINT must be a valid HTTPS URL.")
         self.nvidia = NvidiaBuildHub(
             self.nvidia_key,
             self.prefs["text"],
             nvidia_image_endpoint,
             nvidia_chat_base,
+            nvidia_image_fallback_endpoint,
         )
 
         self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
@@ -1182,7 +1218,7 @@ Return ONLY raw JSON with keys:
     def enrich_cinematics(self, data: dict, context=None) -> dict:
         payload_data = context if isinstance(context, dict) else data
         n_scenes = self.sg.target_scenes
-        print("[Tier 2] NVIDIA Kimi sharpening the Hindi hook and motion prompts...")
+        print("[Tier 2] NVIDIA Build sharpening the Hindi hook and motion prompts...")
         system_prompt = (
             "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
