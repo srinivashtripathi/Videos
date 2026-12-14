@@ -92,7 +92,7 @@ def animate_rotation(obj, end_frame, axis=2, turns=1):
     obj.rotation_euler[axis] = math.tau * turns
     obj.keyframe_insert(data_path="rotation_euler", frame=end_frame)
     if obj.animation_data and obj.animation_data.action:
-        for curve in obj.animation_data.action.fcurves:
+        for curve in getattr(obj.animation_data.action, "fcurves", ()):
             for point in curve.keyframe_points:
                 point.interpolation = "LINEAR"
 
@@ -110,7 +110,7 @@ def animate_orbit(obj, end_frame, radius, height, phase):
         )
         obj.keyframe_insert(data_path="location", frame=frame)
     if obj.animation_data and obj.animation_data.action:
-        for curve in obj.animation_data.action.fcurves:
+        for curve in getattr(obj.animation_data.action, "fcurves", ()):
             for point in curve.keyframe_points:
                 point.interpolation = "LINEAR"
 
@@ -281,7 +281,8 @@ def create_scene(scene_data, output_path, duration):
         shading.cavity_ridge_factor = 1.4
     if hasattr(shading, "cavity_valley_factor"):
         shading.cavity_valley_factor = 1.2
-    shading.show_specular_highlight = True
+    if hasattr(shading, "show_specular_highlight"):
+        shading.show_specular_highlight = True
     studio_lights = list(bpy.context.preferences.studio_lights)
     if studio_lights:
         preferred = next((light.name for light in studio_lights if light.name == "paint.sl"), None)
@@ -326,7 +327,7 @@ def create_scene(scene_data, output_path, duration):
     camera.location.y = -17.8
     camera.keyframe_insert(data_path="location", frame=end_frame)
     if camera.animation_data and camera.animation_data.action:
-        for curve in camera.animation_data.action.fcurves:
+        for curve in getattr(camera.animation_data.action, "fcurves", ()):
             for point in curve.keyframe_points:
                 point.interpolation = "BEZIER"
 
