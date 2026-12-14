@@ -1,36 +1,46 @@
 # Twice-daily YouTube Shorts
 
-The GitHub Actions workflow in `.github/workflows/autopilot.yml` runs at **08:00 and 20:00 UTC every day** (13:30 and 01:30 India Standard Time). Scheduled videos rotate their subject focus across **mathematics, science, social science, general knowledge, and history**, then upload to YouTube with **public** visibility. If trend feeds have no topics in the scheduled subject, the engine uses a curated evergreen question in that subject. Scheduled and manual runs default to `hybrid`: try AI-generated motion for the first four scenes, then keep rendering with animated CGI keyframes and camera/particle motion if motion providers are unavailable. This prevents a lack of paid video-generation credits from stopping the entire video before upload. `full-video` remains an optional manual profile and fails rather than falling back when no provider returns validated motion; use it only when ComfyUI/LTX, fal.ai, or Pollinations video generation is configured and funded. `budget` uses keyframes and camera/particle motion for all scenes. The rendered MP4 is retained as a workflow artifact.
+The GitHub Actions workflow runs every day at **08:00 and 20:00 UTC** (13:30 and 01:30 India Standard Time). It scans Google Trends across India, the US, UK, Canada, Australia, Japan, Germany, Brazil, and Mexico; international Google News RSS feeds; and Reddit communities spanning space, science, history, humor, technology, and human-interest stories. Claude ranks fresh candidates for accurate, broad-audience appeal, including funny space-exploration and historical stories when supported by the sources. Scheduled subject rotations are preferences rather than hard filters, so timely stories from other areas remain eligible.
 
-## Repository setup
+Claude Sonnet 5.5 is prompted for **anime-inspired claymation**: expressive anime silhouettes and framing combined with hand-sculpted clay surfaces and frame-by-frame movement. Blender's **EEVEE PBR** renderer gives the existing procedural 3D props matte, subtly irregular clay-like surfaces, warm studio lighting, and deliberate 12-fps stop-motion movement in 24-fps output. It renders image sequences for FFmpeg encoding; if headless EEVEE fails, the renderer retries with **Cycles CPU**. Mathematical scenes use a fixed Manim + LaTeX renderer. Hindi narration captions are burned into the final video by FFmpeg/libass using Noto Sans Devanagari. Generated scene clips are validated for portrait dimensions and visible motion before assembly. The completed MP4 is retained as a workflow artifact.
 
-Add these repository Actions secrets under **Settings → Secrets and variables → Actions**:
+Important limitation: the renderer still maps prompts to a small set of procedural science/history shapes; it does not turn shot descriptions into bespoke characters, props, or sets. These changes add a consistent clay-like look and stepped movement, not the detail of a professionally modeled claymation or anime production. No external image/video-generation API or character-asset library is configured, so genuinely story-specific animated characters require adding such a source.
 
-| Secret | Value |
+The GitHub runner installs Mesa's software OpenGL/EGL libraries for headless EEVEE. The HDRI is fetched from Poly Haven at render time and checksum-verified; if that download is unavailable, the renderer logs a warning and continues with the local three-point lighting setup.
+
+Renderer research: [Blender EEVEE](https://docs.blender.org/manual/en/latest/render/eevee/index.html) is Blender's real-time PBR final-render engine; [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/index.html) is its physically based path tracer. [Poly Haven's assets are CC0](https://polyhaven.com/license). [Remotion Three](https://www.remotion.dev/docs/three) integrates React Three Fiber into frame-based video rendering, while [HyperFrames](https://github.com/heygen-com/hyperframes) focuses on HTML/CSS/JavaScript composition and video editing; neither replaces Blender as the scene-based 3D renderer used here.
+
+Topic ranking and story structure are designed to improve relevance, retention, and shareability; no automated system can guarantee that a video will go viral. The script generator is instructed to keep jokes grounded, avoid misleading clickbait, and distinguish verified facts from dramatization.
+
+## Required GitHub Actions secrets
+
+Add these under **Settings → Secrets and variables → Actions**:
+
+| Secret | Purpose |
 | --- | --- |
-| `POLLINATIONS_API_KEY` | API key required by the generation engine |
-| `CLAUDE_API_KEY` | API key used by Claude to draft the Hindi story |
-| `COMFYUI_BASE_URL` | HTTPS URL of your remotely hosted ComfyUI server (for example, your authenticated GPU endpoint) |
-| `COMFYUI_API_KEY` | Optional bearer token if your ComfyUI endpoint or reverse proxy requires it |
-| `FAL_KEY` | fal.ai API key for hosted Wan2.2 image-to-video generation; add this for the primary motion provider |
-| `YOUTUBE_CLIENT_ID` | OAuth 2.0 client ID for a Google Cloud OAuth client |
-| `YOUTUBE_CLIENT_SECRET` | Matching OAuth client secret |
-| `YOUTUBE_REFRESH_TOKEN` | Refresh token authorized to upload videos and change their privacy |
+| `CLAUDE_API_KEY` | Claude API key for topic selection, scripts, and scene directions |
+| `YOUTUBE_CLIENT_ID` | Google OAuth client ID |
+| `YOUTUBE_CLIENT_SECRET` | Matching Google OAuth client secret |
+| `YOUTUBE_REFRESH_TOKEN` | OAuth refresh token with the `youtube.upload` scope |
 
-In Google Cloud, enable **YouTube Data API v3**, configure the OAuth consent screen, and create an OAuth client. For a refresh token, put the downloaded client configuration in the repository root as `client_secret.json` (it is git-ignored), install the packages from `requirements.txt`, and run:
+No NVIDIA, Kimi, FLUX, Wan, fal.ai, or ComfyUI secrets or variables are required. The workflow also uses public Google Trends, Google News, and Reddit feeds for topic discovery, and Edge TTS for Hindi narration.
+
+## Local rendering
+
+Install Blender, FFmpeg with its libass subtitle filter, Noto Sans Devanagari fonts, the packages in `requirements.txt`, and the Manim/LaTeX system dependencies listed in `.github/workflows/autopilot.yml`. Set `CLAUDE_API_KEY` in the environment (or a local `.env` file), then run:
+
+```shell
+python engine.py --prompt "A surprising scientific fact"
+```
+
+Formula scenes use a fixed Manim template and `MathTex`; model-provided LaTeX commands are allow-listed, and model-generated Python is never executed. Blender uses EEVEE with Mesa software rendering on the GitHub Actions runner, so the video path does not require a GPU. If Blender is not on `PATH`, set `BLENDER_EXECUTABLE` to its executable path.
+
+## YouTube OAuth setup
+
+Enable **YouTube Data API v3** in Google Cloud, configure the OAuth consent screen, and create an OAuth client. For a refresh token, put the downloaded client configuration in the repository root as the git-ignored `client_secret.json`, install `requirements.txt`, and run:
 
 ```shell
 python get_refresh_token.py
 ```
 
-Save the printed refresh token as `YOUTUBE_REFRESH_TOKEN`; use the matching client ID and secret from the downloaded OAuth configuration for the other two YouTube secrets. Daily publishing requires the `youtube.upload` scope. The helper also requests `youtube.force-ssl` for its optional command-line operation to change visibility on an existing video; that permission is not required by the scheduled upload workflow. Keep all credentials in GitHub Secrets, not in the repository. OAuth consent-screen testing mode can cause refresh tokens to expire; configure the consent screen appropriately for ongoing automation.
-
-## ComfyUI + LTX video generation
-
-The GitHub Actions runner has no GPU, so ComfyUI must run on a separate GPU host that Actions can reach over HTTPS. Install a current ComfyUI release and the LTX model/version you intend to use on that host, then create and test an **image-to-video** workflow with a `LoadImage` node and a video save node. In ComfyUI, export it using **Save (API Format)** and save the API-format node graph in the repository as `comfyui_ltx_api_workflow.json` (or set the repository variable `COMFYUI_WORKFLOW_PATH` to another repository-relative path). In the exported graph, set the positive text-encode node's `text` input to exactly `{{PROMPT}}` and the `LoadImage` node's `image` input to exactly `{{IMAGE}}`; the graph must save its generated clip as a video output.
-
-Set `COMFYUI_BASE_URL` and, if required, `COMFYUI_API_KEY` in repository Actions secrets. The runner uploads each generated scene keyframe to ComfyUI, queues the configured workflow, polls for completion, downloads its saved video, and checks for portrait dimensions and actual frame motion. Keep the service private behind HTTPS and authentication; do not expose an unauthenticated ComfyUI port to the public internet. LTX checkpoints can require substantial GPU memory/storage, and model weights may have separate license terms. The ComfyUI backend is optional: without a base URL, generation tries fal.ai and Pollinations when in `hybrid` or `full-video` mode.
-
-Claude Sonnet 5.5 (`claude-sonnet-5-5`) drafts and refines the Hindi story; the workflow explicitly selects this model through the Claude API. Pollinations Text then refines suspense, pacing, and scene continuity; GPT-6 Luna (`openai/gpt-6-luna`) and GLM-5.3 Flash (`z-ai/glm-5.3-flash`) are preferred for that text and motion-prompt refinement. These Pollinations models are **text-only models**, not video generators. Actual clips are generated separately through ComfyUI with your installed LTX workflow, video-capable Pollinations models (Veo 3.1 Fast, Seedance 2.5, Wan 2.2 Fast, and LTX 2.5 Pro, subject to live catalog availability), or fal.ai's hosted Wan2.2 image-to-video endpoint. The hosted video models are paid/metered; Pollinations has returned HTTP 402 for video-generation requests in this repository. Add and fund at least one motion provider if you require real AI-generated movement in every scene. fal.ai may incur charges; review provider pricing and configure spending limits before enabling scheduled runs. Add `FAL_KEY` under **Settings → Secrets and variables → Actions** to enable fal.ai. The scheduled hybrid profile continues with animated keyframes when video models are unavailable; AI image generation, Claude, GitHub Actions availability, and YouTube API quotas still depend on their providers.
-
-The story brief is tuned for retention: an immediate visual hook, one clear curiosity question, a fresh clue or payoff every 5-7 seconds, and a factual resolution that loops naturally to the opening. Visual prompts request photorealistic 3D CGI, realistic materials, natural lighting, and physically plausible motion. Generative video can produce a 3D-rendered appearance, but does not guarantee an editable, geometrically consistent 3D scene. Titles and tags should be specific and compelling without misleading viewers. Topic discovery draws from Google News, Google Trends, and Reddit; scheduled runs cycle through mathematics, science, social science, general knowledge, and history, preferring current discovered topics in the scheduled subject. Prompts require factual claims to stay grounded and imagined scenes or dialogue to be treated as dramatization. `CLAUDE_API_KEY` and `POLLINATIONS_API_KEY` are required for a run; `FAL_KEY` is needed to use fal.ai as a motion provider. Start a test from **Actions → Twice-daily YouTube Shorts → Run workflow** and supply a custom topic; the default `hybrid` profile is the resilient setting. Select `full-video` only when a funded motion provider is available. The schedule runs at the two listed UTC times, but GitHub Actions can delay or skip scheduled events during platform incidents, and external API/quota failures cannot be eliminated by repository code. To change visibility, use YouTube Studio; the workflow only handles newly generated video uploads.
+Save the printed refresh token and matching client credentials as the GitHub secrets above. The workflow publishes each upload publicly. Use a manual workflow run with a custom topic to test; public uploads are visible to everyone. GitHub Actions may delay or skip scheduled events during platform incidents, and external API/quota failures cannot be eliminated by repository code.

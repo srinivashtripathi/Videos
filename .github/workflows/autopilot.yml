@@ -9,17 +9,10 @@ on:
         description: 'Optional custom topic (blank = Autopilot crawler)'
         required: false
         default: ''
-      profile:
-        description: 'Video-motion profile'
-        type: choice
-        default: hybrid
-        options:
-          - hybrid
-          - full-video
-          - budget
 jobs:
   generate-and-upload:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     permissions:
       contents: read
     steps:
@@ -33,7 +26,10 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick
+          sudo apt-get install -y ffmpeg imagemagick libegl1 libegl-mesa0 libgl1-mesa-dri \
+            libcairo2-dev libpango1.0-dev \
+            pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
+            dvisvgm fonts-noto-core blender
 
       - name: Install Python Packages
         run: pip install -r requirements.txt
@@ -42,18 +38,15 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
-          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
-          COMFYUI_BASE_URL: ${{ secrets.COMFYUI_BASE_URL }}
-          COMFYUI_API_KEY: ${{ secrets.COMFYUI_API_KEY }}
-          COMFYUI_WORKFLOW_PATH: ${{ vars.COMFYUI_WORKFLOW_PATH || 'comfyui_ltx_api_workflow.json' }}
-          FAL_KEY: ${{ secrets.FAL_KEY }}
-          PROFILE: ${{ github.event.inputs.profile || 'hybrid' }}
+          BLENDER_RENDER_ENGINE: EEVEE
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           if [ -n "$CUSTOM_PROMPT" ]; then
-            python engine.py --profile "$PROFILE" --prompt "$CUSTOM_PROMPT"
+            python engine.py --prompt "$CUSTOM_PROMPT"
           else
-            python engine.py --profile "$PROFILE"
+            python engine.py
           fi
 
       - name: Upload video to YouTube (public)

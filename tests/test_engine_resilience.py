@@ -1,60 +1,209 @@
-import asyncio
 import json
 import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import edge_tts
-from PIL import Image
-
 import engine
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
-    def test_video_generation_uses_video_models_not_text_only_models(self):
+    def test_api_safeguards_only_require_claude(self):
+        environment = {
+            "CLAUDE_API_KEY": "claude-key",
+            "NVIDIA_API_KEY": "ignored",
+            "KIMI_API_KEY": "ignored",
+            "FLUX_API_KEY": "ignored",
+            "WAN_API_KEY": "ignored",
+            "FAL_KEY": "ignored",
+        }
         with (
-            patch.dict(os.environ, {"POLLINATIONS_API_KEY": "test-key"}, clear=True),
-            patch("engine.PollinationsHub", return_value=object()),
-            patch("engine.ClaudeHealer", return_value=object()),
+            patch.dict(os.environ, environment, clear=True),
+            patch("engine.ClaudeHealer", return_value=object()) as healer,
         ):
             safeguards = engine.APISafeguardManager()
 
         self.assertEqual(safeguards.claude_model, "claude-sonnet-5-5")
-        self.assertEqual(
-            safeguards.prefs["text"][:2],
-            ["openai/gpt-6-luna", "z-ai/glm-5.3-flash"],
+        self.assertEqual(safeguards.claude_key, "claude-key")
+        healer.assert_called_once_with("claude-key", "claude-sonnet-5-5")
+        self.assertFalse(any(key in safeguards.__dict__ for key in ("nvidia", "kimi", "flux", "wan")))
+
+    def test_api_safeguards_fail_when_claude_key_is_missing(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "CLAUDE_API_KEY"):
+                engine.APISafeguardManager()
+
+    def test_blender_scene_render_is_routed_through_renderer_and_validated(self):
+        class FakeVideoClip:
+            duration = 5
+            w = 720
+            h = 1280
+
+            def __init__(self, path):
+                self.path = path
+                self.closed = False
+
+            def get_frame(self, timestamp):
+                value = int(timestamp * 40)
+                return engine.np.full((64, 64, 3), value, dtype=engine.np.uint8)
+
+            def close(self):
+                self.closed = True
+
+        clip = FakeVideoClip("scene_1.mp4")
+        scene = {"image_prompt": "A planet", "motion_prompt": "A moon orbits", "scene_index": 1}
+        with (
+            patch("blender_renderer.render_blender_scene", return_value="scene_1.mp4") as render,
+            patch("engine.VideoFileClip", return_value=clip),
+        ):
+            result = engine.MediaEngine.generate_animated_scene(scene, 1)
+
+        self.assertEqual(result, ("video", "scene_1.mp4"))
+        render.assert_called_once_with(scene, "scene_1.mp4", duration=5)
+        self.assertTrue(clip.closed)
+
+    def test_blender_scene_rejects_motionless_render(self):
+        clip = SimpleNamespace(
+            duration=5,
+            w=720,
+            h=1280,
+            get_frame=lambda timestamp: engine.np.zeros((64, 64, 3), dtype=engine.np.uint8),
+            close=Mock(),
         )
-        self.assertIn("google/veo-3.1-fast", safeguards.prefs["video"])
-        self.assertNotIn("openai/gpt-6-luna", safeguards.prefs["video"])
-        self.assertNotIn("z-ai/glm-5.3-flash", safeguards.prefs["video"])
+        with (
+            patch("blender_renderer.render_blender_scene", return_value="scene_1.mp4"),
+            patch("engine.VideoFileClip", return_value=clip),
+        ):
+            with self.assertRaisesRegex(ValueError, "no discernible motion"):
+                engine.MediaEngine.generate_animated_scene({"image_prompt": "A planet"}, 1)
+
+        clip.close.assert_called_once()
+
+    def test_formula_scene_uses_manim_without_invoking_blender(self):
+        with (
+            patch("manim_renderer.render_formula_scene", return_value="scene_2.mp4") as manim,
+            patch("blender_renderer.render_blender_scene") as blender,
+        ):
+            result = engine.MediaEngine.generate_animated_scene(
+                {"math_formula": r"E = mc^2"},
+                2,
+            )
+
+        self.assertEqual(result, ("video", "scene_2.mp4"))
+        manim.assert_called_once_with(r"E = mc^2", "scene_2.mp4")
+        blender.assert_not_called()
+
+    def test_anthropic_response_skips_thinking_blocks(self):
+        response = SimpleNamespace(
+            content=[
+                SimpleNamespace(type="thinking"),
+                SimpleNamespace(type="text", text='{"script": "A story"}'),
+            ]
+        )
+
+        self.assertEqual(engine.anthropic_response_text(response), '{"script": "A story"}')
+
+    def test_anthropic_response_reads_mapping_blocks(self):
+        response = {
+            "content": [
+                {"type": "thinking", "thinking": "draft"},
+                {"type": "text", "text": "  A story  "},
+            ]
+        }
+
+        self.assertEqual(engine.anthropic_response_text(response), "A story")
+
+    def test_anthropic_response_requires_a_text_block(self):
+        response = SimpleNamespace(
+            content=[SimpleNamespace(type="thinking")],
+            stop_reason="max_tokens",
+        )
+
+        with self.assertRaisesRegex(ValueError, "stop_reason='max_tokens'.*block_types"):
+            engine.anthropic_response_text(response)
+
+    def test_claude_enrichment_preserves_draft_if_response_json_is_malformed(self):
+        draft = {
+            "script": "यह एक मौलिक हिंदी विज्ञान कहानी है।",
+            "scenes": [{"image_prompt": "a planet", "motion_prompt": "rotates slowly"}],
+            "youtube_title": "समय का रहस्य #Shorts",
+            "youtube_description": "समय कैसे बदलता है? #Shorts",
+            "youtube_tags": ["विज्ञान"],
+        }
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(
+                create=lambda **kwargs: SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text='{"broken": true,}')]
+                )
+            )
+        )
+        safeguards = SimpleNamespace(
+            claude_key="claude-key",
+            claude_model="claude-sonnet-5-5",
+            target_scenes=1,
+        )
+
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            result = engine.IntelligenceCore(safeguards).enrich_cinematics(draft)
+
+        self.assertEqual(result, draft)
+
+    def test_claude_json_repair_surfaces_api_failure(self):
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(create=Mock(side_effect=RuntimeError("Claude unavailable")))
+        )
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
+
+        with self.assertRaisesRegex(RuntimeError, "could not repair the failed generated JSON"):
+            healer.fix_error("generated JSON", "requested topic", "invalid JSON")
+
+    def test_video_generation_rejects_motionless_clips(self):
+        clip = SimpleNamespace(
+            duration=5,
+            w=720,
+            h=1280,
+            get_frame=lambda timestamp: engine.np.zeros((64, 64, 3), dtype=engine.np.uint8),
+        )
+
+        with self.assertRaisesRegex(ValueError, "no discernible motion"):
+            engine.validate_video_clip(clip)
 
     def test_topic_classifier_covers_requested_educational_domains(self):
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("NASA reports a new planet"), "science")
-        self.assertEqual(engine.PeakTrendCrawler._infer_domain("Award-winning science experiment"), "science")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("A new proof in number theory"), "mathematics")
-        self.assertEqual(engine.PeakTrendCrawler._infer_domain("New research in behavioral economics"), "social_sciences")
+        self.assertEqual(
+            engine.PeakTrendCrawler._infer_domain("New research in behavioral economics"),
+            "social_sciences",
+        )
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("An unexpected fact about bridges"), "general_knowledge")
-        self.assertEqual(engine.PeakTrendCrawler._infer_domain("A viral Reddit creator trend"), "internet_culture")
+        self.assertEqual(
+            engine.PeakTrendCrawler._infer_domain("A funny astronaut story from the space station"),
+            "space_exploration",
+        )
+        self.assertEqual(
+            engine.PeakTrendCrawler._infer_domain("The hilarious history behind an ancient invention"),
+            "history",
+        )
 
-    def test_scheduled_topic_domain_rotates_across_five_subjects(self):
+    def test_scheduled_topic_domain_rotates_across_ten_subjects(self):
         first_run = datetime(2026, 1, 1, 8, tzinfo=timezone.utc)
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}):
             domains = [
                 engine.PeakTrendCrawler._scheduled_topic_domain(
                     first_run + timedelta(hours=12 * slot)
                 )
-                for slot in range(5)
+                for slot in range(10)
             ]
 
         self.assertEqual(
             set(domains),
-            {"mathematics", "science", "social_sciences", "general_knowledge", "history"},
+            set(engine.PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS),
         )
 
     def test_manual_runs_do_not_force_scheduled_subject(self):
@@ -65,27 +214,13 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-    def test_scheduled_run_uses_evergreen_fallback_when_subject_is_missing(self):
-        safeguards = SimpleNamespace(
-            poll=SimpleNamespace(embed_texts=lambda texts, preferences: []),
-            prefs={"embeddings": []},
-        )
+    def test_scheduled_run_uses_evergreen_fallback_when_all_sources_are_empty(self):
+        safeguards = SimpleNamespace(claude_key="claude-key", claude_model="claude-sonnet-5-5")
         with (
             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
             patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
-            patch.object(
-                engine.PeakTrendCrawler,
-                "_fetch_google_trends",
-                return_value=[
-                    {
-                        "title": "A notable event from world history",
-                        "source": "news",
-                        "domain": "history",
-                        "base_score": 1.0,
-                    }
-                ],
-            ),
-            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_india", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_trends", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_global", return_value=[]),
             patch.object(engine.PeakTrendCrawler, "_fetch_reddit_velocity", return_value=[]),
             patch.object(
                 engine.PeakTrendCrawler,
@@ -119,323 +254,113 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             ["science", "history", "internet_culture", "arts_and_culture"],
         )
 
-    def test_video_generation_rejects_landscape_model_output_and_fails_over(self):
-        class FakeVideoClip:
-            def __init__(self, path, width, height):
-                self.duration = 5
-                self.w = width
-                self.h = height
-                self.closed = False
-
-            def get_frame(self, timestamp):
-                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
-
-            def close(self):
-                self.closed = True
-
-        rejected_clip = FakeVideoClip("unused", 1920, 1080)
-        accepted_clip = FakeVideoClip("unused", 720, 1280)
-        poll = object.__new__(engine.PollinationsHub)
-        poll.catalog = {"video": ["first-model", "second-model"]}
-        poll.headers = {}
-        response = SimpleNamespace(
-            content=b"x" * 30000,
-            headers={"Content-Type": "video/mp4"},
-            raise_for_status=lambda: None,
-        )
-
-        with tempfile.TemporaryDirectory() as directory:
-            output_path = Path(directory) / "scene.mp4"
-            with (
-                patch("engine.requests.get", return_value=response) as get,
-                patch(
-                    "engine.VideoFileClip",
-                    side_effect=[rejected_clip, accepted_clip],
-                ),
-            ):
-                result = poll.generate_video("explorer runs", str(output_path), [])
-
-            self.assertEqual(result, str(output_path))
-            self.assertEqual(output_path.read_bytes(), response.content)
-            self.assertEqual(get.call_count, 2)
-            self.assertTrue(rejected_clip.closed)
-            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
-
-    def test_video_generation_stops_retrying_models_after_payment_required(self):
-        poll = object.__new__(engine.PollinationsHub)
-        poll.catalog = {"video": ["first-model", "second-model"]}
-        poll.headers = {}
-        response = SimpleNamespace(
-            raise_for_status=lambda: (_ for _ in ()).throw(
-                engine.requests.HTTPError(
-                    "Payment Required",
-                    response=SimpleNamespace(status_code=402),
+    def test_scheduled_topic_preference_does_not_exclude_other_fresh_topics(self):
+        safeguards = SimpleNamespace(claude_key="claude-key", claude_model="claude-sonnet-5-5")
+        candidate = {
+            "title": "A funny historical story about an unexpected invention",
+            "source": "GoogleNews-GB-history",
+            "domain": "history",
+            "base_score": 80,
+        }
+        selector = SimpleNamespace(
+            messages=SimpleNamespace(
+                create=Mock(
+                    return_value=SimpleNamespace(
+                        content=[
+                            SimpleNamespace(
+                                type="text",
+                                text='{"chosen_index": 1, "viral_hindi_angle": "A funny historical angle"}',
+                            )
+                        ]
+                    )
                 )
             )
         )
+        with (
+            patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
+            patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_trends", return_value=[candidate]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_global", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_reddit_velocity", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_scheduled_topic_domain", return_value="mathematics"),
+            patch.object(engine.PeakTrendCrawler, "_save_used_topic"),
+            patch("engine.anthropic.Anthropic", return_value=selector),
+        ):
+            topic = engine.PeakTrendCrawler.get_best_viral_topic(safeguards)
 
+        self.assertIn(candidate["title"], topic)
+
+    def test_global_news_sources_cover_multiple_regions_and_interest_queries(self):
+        response = SimpleNamespace(
+            content=b"<rss><channel><item><title>A sample story - Publisher</title></item></channel></rss>",
+            raise_for_status=Mock(),
+        )
         with patch("engine.requests.get", return_value=response) as get:
-            self.assertIsNone(
-                poll.generate_video("animated scene", "scene.mp4", ["first-model"])
-            )
-            self.assertIsNone(
-                poll.generate_video("another scene", "scene-2.mp4", ["first-model"])
-            )
+            candidates = engine.PeakTrendCrawler._fetch_google_news_global()
 
-        self.assertEqual(get.call_count, 1)
-        self.assertTrue(poll.video_generation_unavailable)
-
-    def test_video_generation_rejects_motionless_clips(self):
-        clip = SimpleNamespace(
-            duration=5,
-            w=720,
-            h=1280,
-            get_frame=lambda timestamp: engine.np.zeros((64, 64, 3), dtype=engine.np.uint8),
+        self.assertGreaterEqual(get.call_count, 15)
+        self.assertEqual(len(candidates), get.call_count)
+        sources = {candidate["source"] for candidate in candidates}
+        self.assertTrue(any("US" in source for source in sources))
+        self.assertTrue(any("IN" in source for source in sources))
+        self.assertTrue(any("GB" in source for source in sources))
+        self.assertTrue(any("JP" in source for source in sources))
+        self.assertTrue(any("DE" in source for source in sources))
+        self.assertTrue(
+            any(candidate.get("domain") == "space_exploration" for candidate in candidates)
         )
-
-        with self.assertRaisesRegex(ValueError, "no discernible motion"):
-            engine.validate_video_clip(clip)
-
-    def test_comfyui_ltx_workflow_uploads_keyframe_and_saves_valid_clip(self):
-        class FakeVideoClip:
-            duration = 5
-            w = 720
-            h = 1280
-
-            def get_frame(self, timestamp):
-                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
-
-            def close(self):
-                pass
-
-        class FakeResponse:
-            def __init__(self, *, data=None, content=b""):
-                self.data = data
-                self.content = content
-
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return self.data
-
-        video_bytes = b"v" * 30000
-        with tempfile.TemporaryDirectory() as directory:
-            workflow_path = Path(directory) / "ltx_api.json"
-            workflow_path.write_text(
-                json.dumps(
-                    {
-                        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{PROMPT}}"}},
-                        "2": {"class_type": "LoadImage", "inputs": {"image": "{{IMAGE}}"}},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            image_path = Path(directory) / "keyframe.jpg"
-            image_path.write_bytes(b"keyframe")
-            output_path = Path(directory) / "scene.mp4"
-            comfy = engine.ComfyUIVideoHub(
-                "https://comfy.example",
-                "test-api-key",
-                str(workflow_path),
-                poll_interval=0,
-            )
-            post_responses = [
-                FakeResponse(data={"name": "keyframe.jpg", "subfolder": ""}),
-                FakeResponse(data={"prompt_id": "job-1"}),
-            ]
-            get_responses = [
-                FakeResponse(
-                    data={
-                        "job-1": {
-                            "status": {"status_str": "success", "completed": True},
-                            "outputs": {
-                                "3": {
-                                    "videos": [
-                                        {
-                                            "filename": "ltx.mp4",
-                                            "subfolder": "video",
-                                            "type": "output",
-                                        }
-                                    ]
-                                }
-                            },
-                        }
-                    }
-                ),
-                FakeResponse(content=video_bytes),
-            ]
-
-            with (
-                patch("engine.requests.post", side_effect=post_responses) as post,
-                patch("engine.requests.get", side_effect=get_responses) as get,
-                patch("engine.VideoFileClip", return_value=FakeVideoClip()),
-            ):
-                result = comfy.generate_video(
-                    "Photorealistic subject moves naturally",
-                    str(image_path),
-                    str(output_path),
-                )
-
-            self.assertEqual(result, str(output_path))
-            self.assertEqual(output_path.read_bytes(), video_bytes)
-            queued_workflow = post.call_args.kwargs["json"]["prompt"]
-            self.assertEqual(queued_workflow["1"]["inputs"]["text"], "Photorealistic subject moves naturally")
-            self.assertEqual(queued_workflow["2"]["inputs"]["image"], "keyframe.jpg")
-            self.assertEqual(get.call_args.kwargs["params"]["filename"], "ltx.mp4")
-            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
-
-    def test_fal_wan_video_submits_polls_and_validates_result(self):
-        class FakeVideoClip:
-            duration = 5
-            w = 720
-            h = 1280
-
-            def get_frame(self, timestamp):
-                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
-
-            def close(self):
-                pass
-
-        class FakeResponse:
-            def __init__(self, *, data=None, content=b""):
-                self.data = data
-                self.content = content
-
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return self.data
-
-        poll = engine.FalVideoHub("test-fal-key", poll_interval=0)
-        video_bytes = b"v" * 30000
-        get_responses = [
-            FakeResponse(data={"status": "COMPLETED"}),
-            FakeResponse(data={"video": {"url": "https://v3.fal.media/files/scene.mp4"}}),
-            FakeResponse(content=video_bytes),
+        self.assertTrue(any(candidate.get("domain") == "history" for candidate in candidates))
+        queries = [
+            call.kwargs.get("params", {}).get("q", "")
+            for call in get.call_args_list
+            if call.kwargs.get("params")
         ]
-        with tempfile.TemporaryDirectory() as directory:
-            image_path = Path(directory) / "keyframe.jpg"
-            image_path.write_bytes(b"keyframe")
-            output_path = Path(directory) / "scene.mp4"
-            with (
-                patch("engine.requests.post", return_value=FakeResponse(data={
-                    "status_url": "https://queue.fal.run/request/status",
-                    "response_url": "https://queue.fal.run/request",
-                })) as post,
-                patch("engine.requests.get", side_effect=get_responses),
-                patch("engine.VideoFileClip", return_value=FakeVideoClip()),
-                patch("engine.time.sleep"),
-            ):
-                result = poll.generate_video("A subject moves", str(image_path), str(output_path))
+        self.assertTrue(any("funny history" in query for query in queries))
+        self.assertTrue(any("astronaut" in query for query in queries))
 
-            self.assertEqual(result, str(output_path))
-            self.assertEqual(output_path.read_bytes(), video_bytes)
-            self.assertEqual(post.call_args.kwargs["json"]["num_frames"], 81)
-            self.assertTrue(post.call_args.kwargs["json"]["image_url"].endswith("a2V5ZnJhbWU="))
-            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
+    def test_google_trends_scan_nine_global_regions(self):
+        response = SimpleNamespace(content=b"<rss />", raise_for_status=Mock())
+        with patch("engine.requests.get", return_value=response) as get:
+            engine.PeakTrendCrawler._fetch_google_trends()
 
-    def test_full_video_scene_refuses_still_fallback(self):
-        poll = SimpleNamespace(
-            generate_image=lambda prompt, path, preferred: path,
-            upload_media=lambda path: "https://example.test/keyframe.jpg",
-            generate_video=lambda *args, **kwargs: None,
-        )
-        safeguards = SimpleNamespace(
-            fal=engine.FalVideoHub(""),
-            poll=poll,
-            prefs={"image": [], "video": []},
+        self.assertEqual(
+            {call.kwargs["params"]["geo"] for call in get.call_args_list},
+            {"IN", "US", "GB", "CA", "AU", "JP", "DE", "BR", "MX"},
         )
 
-        with self.assertRaisesRegex(RuntimeError, "Refusing to publish a still-image fallback"):
-            engine.MediaEngine.generate_animated_scene(
-                {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
-                1,
-                safeguards,
-                use_ai_video=True,
-                require_ai_video=True,
-            )
-
-    def test_scene_prefers_configured_comfyui_video_provider(self):
-        poll = SimpleNamespace(
-            generate_image=lambda prompt, path, preferred: path,
-            upload_media=lambda path: self.fail("Pollinations should not run after ComfyUI success"),
-            generate_video=lambda *args, **kwargs: self.fail(
-                "Pollinations video should not run after ComfyUI success"
-            ),
-        )
-        comfy = SimpleNamespace(
-            enabled=True,
-            generate_video=lambda prompt, image_path, out_path: out_path,
-        )
-        safeguards = SimpleNamespace(
-            comfy=comfy,
-            fal=engine.FalVideoHub(""),
-            poll=poll,
-            prefs={"image": [], "video": []},
-        )
-
-        result = engine.MediaEngine.generate_animated_scene(
-            {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
-            1,
-            safeguards,
-            use_ai_video=True,
-            require_ai_video=True,
-        )
-
-        self.assertEqual(result, ("video", "scene_1.mp4"))
-
-    def test_image_generation_validates_and_normalizes_image_payload(self):
-        image_bytes = BytesIO()
-        Image.effect_noise((512, 768), 80).convert("RGB").save(image_bytes, format="PNG")
-        response = SimpleNamespace(
-            content=image_bytes.getvalue(),
-            headers={"Content-Type": "image/png"},
-            raise_for_status=lambda: None,
-        )
-        poll = object.__new__(engine.PollinationsHub)
-        poll.catalog = {"image": ["image-model"]}
-        poll.headers = {}
-
-        with tempfile.TemporaryDirectory() as directory:
-            output_path = Path(directory) / "scene.jpg"
-            with patch("engine.requests.get", return_value=response):
-                result = poll.generate_image("3D animated forest", str(output_path), [])
-
-            self.assertEqual(result, str(output_path))
-            with Image.open(output_path) as generated_image:
-                self.assertEqual(generated_image.format, "JPEG")
-                self.assertEqual(generated_image.size, (512, 768))
-
-    def test_anthropic_response_skips_thinking_blocks(self):
-        response = SimpleNamespace(
-            content=[
-                SimpleNamespace(type="thinking"),
-                SimpleNamespace(type="text", text='{"script": "A story"}'),
-            ]
-        )
-
-        self.assertEqual(engine.anthropic_response_text(response), '{"script": "A story"}')
-
-    def test_anthropic_response_reads_mapping_blocks(self):
-        response = {
-            "content": [
-                {"type": "thinking", "thinking": "draft"},
-                {"type": "text", "text": "  A story  "},
-            ]
+    def test_story_prompts_request_original_anime_claymation_style(self):
+        prompt_texts = []
+        output = {
+            "script": "एक दिलचस्प कहानी।",
+            "scenes": [{"image_prompt": "anime claymation", "motion_prompt": "stop motion action"}],
+            "youtube_title": "दिलचस्प कहानी #Shorts",
+            "youtube_description": "एक दिलचस्प कहानी #Shorts",
+            "youtube_tags": ["विज्ञान"],
         }
 
-        self.assertEqual(engine.anthropic_response_text(response), "A story")
+        def create_message(**kwargs):
+            prompt_texts.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=json.dumps(output, ensure_ascii=False))]
+            )
 
-    def test_anthropic_response_requires_a_text_block(self):
-        response = SimpleNamespace(
-            content=[SimpleNamespace(type="thinking")],
-            stop_reason="max_tokens",
+        safeguards = SimpleNamespace(
+            claude_key="claude-key",
+            claude_model="claude-sonnet-5-5",
+            target_scenes=1,
         )
+        with patch(
+            "engine.anthropic.Anthropic",
+            return_value=SimpleNamespace(messages=SimpleNamespace(create=create_message)),
+        ):
+            intelligence = engine.IntelligenceCore(safeguards)
+            intelligence.draft_hindi_viral("एक मज़ेदार अंतरिक्ष कहानी")
+            intelligence.enrich_cinematics(output)
 
-        with self.assertRaisesRegex(ValueError, "stop_reason='max_tokens'.*block_types"):
-            engine.anthropic_response_text(response)
+        self.assertTrue(all("claymation" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("anime-inspired" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("fingerprints" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("do not imitate" in prompt.lower() for prompt in prompt_texts))
 
     def test_tts_rate_calibration_targets_duration_and_enforces_safe_bounds(self):
         self.assertEqual(engine.calibrated_tts_rate("+10%", 66.96, 60.5), "+22%")

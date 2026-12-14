@@ -6,6 +6,9 @@ import math
 import base64
 import asyncio
 import argparse
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 import xml.etree.ElementTree as ET
 from io import BytesIO
@@ -30,15 +33,30 @@ import moviepy.audio.fx.all as afx
 
 CLAUDE_JSON_MAX_TOKENS = 8192
 CLAUDE_SELECTOR_MAX_TOKENS = 1024
+CLAYMATION_STYLE = (
+    "Original anime-inspired claymation: expressive anime silhouettes and facial features sculpted "
+    "from tactile modeling clay, visible soft fingerprints and gentle surface irregularities, matte "
+    "hand-painted colors, rounded handmade props, bold readable shapes, dramatic anime framing, warm "
+    "miniature-set lighting, shallow depth of field, and a carefully composed vertical 9:16 diorama. "
+    "Use original designs only; do not imitate any named artist, studio, franchise, or existing "
+    "character. Avoid generic glossy CGI, smooth plastic, flat sketches, and text in the image."
+)
 
 
 load_dotenv()
 
-POLLINATIONS_BASE = "https://gen.pollinations.ai"
+NVIDIA_CHAT_BASE = "https://integrate.api.nvidia.com/v1"
+NVIDIA_IMAGE_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein"
+NVIDIA_IMAGE_FALLBACK_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b"
+KIMI_API_BASE = "https://api.moonshot.ai/v1"
+FLUX_API_BASE = "https://api.bfl.ai/v1"
+FLUX_MODEL = "flux-2-pro-preview"
+WAN_API_BASE = "https://dashscope-intl.aliyuncs.com"
+WAN_MODEL = "wan2.6-i2v"
 CANVAS_SIZE = (1080, 1920)
 USED_TOPICS_FILE = "used_topics.json"
 META_OUTPUT_FILE = "video_meta.json"
-FAL_VIDEO_ENDPOINT = "fal-ai/wan/v2.2-a14b/image-to-video"
+FAL_VIDEO_ENDPOINT = "alibaba/wan-3.0/image-to-video"
 COMFY_PROMPT_TOKEN = "{{PROMPT}}"
 COMFY_IMAGE_TOKEN = "{{IMAGE}}"
 
@@ -130,289 +148,409 @@ def is_youtube_short_duration(duration: float) -> bool:
     return 0 < duration <= 180
 
 
+def _srt_seconds(timestamp: str) -> float:
+    hours, minutes, seconds = timestamp.replace(",", ".").split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _srt_timestamp(seconds: float) -> str:
+    milliseconds = round(seconds * 1000)
+    hours, milliseconds = divmod(milliseconds, 3_600_000)
+    minutes, milliseconds = divmod(milliseconds, 60_000)
+    whole_seconds, milliseconds = divmod(milliseconds, 1000)
+    return f"{hours:02}:{minutes:02}:{whole_seconds:02},{milliseconds:03}"
+
+
+def prepare_caption_srt(script: str, duration: float, subtitle_path: str = "subs_hi.srt") -> int:
+    if duration <= 0:
+        raise ValueError("Caption duration must be positive.")
+
+    entries = []
+    if os.path.isfile(subtitle_path):
+        with open(subtitle_path, encoding="utf-8-sig") as subtitle_file:
+            raw_subtitles = subtitle_file.read()
+        for block in re.split(r"\r?\n\s*\r?\n", raw_subtitles.strip()):
+            lines = block.splitlines()
+            timing_index = next((i for i, line in enumerate(lines) if "-->" in line), None)
+            if timing_index is None:
+                continue
+            match = re.match(
+                r"\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*"
+                r"(\d{2}:\d{2}:\d{2}[,.]\d{3})",
+                lines[timing_index],
+            )
+            text = re.sub(r"<[^>]+>", "", " ".join(lines[timing_index + 1 :])).strip()
+            if match and text:
+                entries.append(
+                    (_srt_seconds(match.group(1)), _srt_seconds(match.group(2)), text)
+                )
+
+    if entries:
+        phrases = []
+        words = []
+        phrase_start = phrase_end = 0.0
+        for start, end, text in entries:
+            tokens = text.split()
+            if len(tokens) != 1:
+                if words:
+                    phrases.append((phrase_start, phrase_end, " ".join(words)))
+                    words = []
+                phrases.append((start, end, text))
+                continue
+            if not words:
+                phrase_start = start
+            words.extend(tokens)
+            phrase_end = end
+            if len(words) >= 5 or re.search(r"[.!?।,;:]$", tokens[-1]):
+                phrases.append((phrase_start, phrase_end, " ".join(words)))
+                words = []
+        if words:
+            phrases.append((phrase_start, phrase_end, " ".join(words)))
+    else:
+        words = script.split()
+        phrases = []
+        total_weight = sum(max(1, len(word)) for word in words)
+        cursor = 0.0
+        for start_index in range(0, len(words), 5):
+            phrase_words = words[start_index : start_index + 5]
+            weight = sum(max(1, len(word)) for word in phrase_words)
+            end = duration if start_index + 5 >= len(words) else cursor + duration * weight / total_weight
+            phrases.append((cursor, end, " ".join(phrase_words)))
+            cursor = end
+
+    valid_phrases = []
+    for start, end, text in phrases:
+        start = max(0.0, min(start, duration))
+        end = max(start, min(end, duration))
+        if end > start and text:
+            valid_phrases.append((start, end, text))
+
+    with open(subtitle_path, "w", encoding="utf-8") as subtitle_file:
+        for index, (start, end, text) in enumerate(valid_phrases, start=1):
+            subtitle_file.write(
+                f"{index}\n{_srt_timestamp(start)} --> {_srt_timestamp(end)}\n{text}\n\n"
+            )
+    return len(valid_phrases)
+
+
 def parse_env_list(var_name: str, default: str) -> list[str]:
     raw = os.getenv(var_name, default)
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
-class PollinationsHub:
-    """Unified Pollinations client with live model discovery, I2V motion, and failover."""
+class NvidiaBuildHub:
+    """NVIDIA Build clients for text refinement and FLUX image generation."""
 
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-        self.headers = {"Authorization": f"Bearer {api_key}"}
-        self.catalog = self._discover_all_models()
-        self.video_generation_unavailable = False
-
-    def _extract_model_ids(self, payload) -> list[str]:
-        items = payload.get("data", []) if isinstance(payload, dict) else payload
-        if not isinstance(items, list):
-            return []
-        ids = []
-        for entry in items:
-            if isinstance(entry, str):
-                ids.append(entry)
-            elif isinstance(entry, dict):
-                mid = entry.get("id") or entry.get("name")
-                if mid:
-                    ids.append(mid)
-                aliases = entry.get("aliases") or []
-                if isinstance(aliases, list):
-                    ids.extend(a for a in aliases if isinstance(a, str))
-        return list(dict.fromkeys(ids))
-
-    def _fetch_catalog_endpoint(self, path: str) -> list[str]:
-        try:
-            r = requests.get(f"{POLLINATIONS_BASE}{path}", timeout=15)
-            r.raise_for_status()
-            return self._extract_model_ids(r.json())
-        except Exception as e:
-            print(f"[Pollinations] Could not fetch {path}: {e}")
-            return []
-
-    def _discover_all_models(self) -> dict[str, list[str]]:
-        print("[Pollinations] Discovering live model catalogs...")
-        all_v1 = self._fetch_catalog_endpoint("/v1/models")
-        text_models = self._fetch_catalog_endpoint("/text/models")
-        image_models = self._fetch_catalog_endpoint("/image/models")
-        video_models = self._fetch_catalog_endpoint("/video/models")
-        audio_models = self._fetch_catalog_endpoint("/audio/models")
-        models_3d = self._fetch_catalog_endpoint("/3d/models")
-
-        embed_models = [m for m in all_v1 if "embed" in m.lower()]
-        music_models = [
-            m
-            for m in audio_models
-            if any(k in m.lower() for k in ("music", "suno", "lyria", "elevenmusic"))
-        ]
-        return {
-            "text": text_models or all_v1,
-            "image": image_models,
-            "video": video_models,
-            "music": music_models,
-            "embeddings": embed_models,
-            "3d": models_3d,
+    def __init__(
+        self,
+        api_key: str,
+        text_models: list[str],
+        image_endpoint: str,
+        chat_base_url: str = NVIDIA_CHAT_BASE,
+        image_fallback_endpoint: str = NVIDIA_IMAGE_FALLBACK_ENDPOINT,
+    ):
+        self.api_key = api_key.strip()
+        self.text_models = text_models
+        self.image_endpoint = image_endpoint
+        self.chat_base_url = chat_base_url
+        self.image_fallback_endpoint = image_fallback_endpoint
+        self.headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
         }
 
-    def check_balance(self):
-        try:
-            r = requests.get(f"{POLLINATIONS_BASE}/account/balance", headers=self.headers, timeout=10)
-            if r.ok:
-                print(f"[Pollinations] Account Balance: {r.json()}")
-        except Exception:
-            pass
-
-    def build_chain(self, category: str, preferred: list[str], max_models: int = 5) -> list[str]:
-        live = self.catalog.get(category, [])
-        if live:
-            verified_pref = [m for m in preferred if m in live]
-            unverified_pref = [m for m in preferred if m not in live]
-            chain = list(dict.fromkeys(verified_pref + live + unverified_pref))
-        else:
-            chain = list(dict.fromkeys(preferred))
-        return chain[:max_models]
-
-    def embed_texts(self, texts: list[str], preferred: list[str]) -> list[list[float]] | None:
-        for model in self.build_chain("embeddings", preferred, max_models=3):
-            try:
-                r = requests.post(
-                    f"{POLLINATIONS_BASE}/v1/embeddings",
-                    headers={**self.headers, "Content-Type": "application/json"},
-                    json={"model": model, "input": texts},
-                    timeout=30,
-                )
-                r.raise_for_status()
-                data = r.json().get("data", [])
-                if len(data) == len(texts):
-                    print(f"[Pollinations Embeddings] Ranked via {model}")
-                    return [item["embedding"] for item in data]
-            except Exception as e:
-                print(f"[Pollinations Embeddings] {model} skipped: {e}")
-        return None
-
     def chat_json(self, system_prompt: str, user_payload: str, preferred: list[str]) -> dict:
-        last_err = None
-        for model in self.build_chain("text", preferred, max_models=5):
+        last_error = None
+        for model in dict.fromkeys(preferred or self.text_models):
             try:
-                print(f"[Pollinations Text] Trying model: {model}")
-                r = requests.post(
-                    f"{POLLINATIONS_BASE}/v1/chat/completions",
-                    headers={**self.headers, "Content-Type": "application/json"},
+                print(f"[NVIDIA Build Text] Trying {model}...")
+                response = requests.post(
+                    f"{self.chat_base_url}/chat/completions",
+                    headers=self.headers,
                     json={
                         "model": model,
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_payload},
                         ],
+                        "max_tokens": 4096,
+                        "temperature": 0.1,
+                        "stream": False,
                     },
-                    timeout=90,
+                    timeout=120,
                 )
-                r.raise_for_status()
-                return clean_json_response(r.json()["choices"][0]["message"]["content"])
-            except Exception as e:
-                print(f"[Pollinations Text] {model} failed: {e}")
-                last_err = e
-        raise RuntimeError(f"All Pollinations text models failed: {last_err}")
-
-    def generate_image(self, prompt: str, out_path: str, preferred: list[str]) -> str:
-        last_err = None
-        encoded = urllib.parse.quote(prompt)
-        for model in self.build_chain("image", preferred, max_models=5):
-            try:
-                print(f"[Pollinations Image] Generating keyframe with {model}...")
-                url = (
-                    f"{POLLINATIONS_BASE}/image/{encoded}"
-                    f"?model={urllib.parse.quote(model)}&width=1080&height=1920&nologo=true"
-                )
-                r = requests.get(url, headers=self.headers, timeout=90)
-                r.raise_for_status()
-                if len(r.content) < 5000 or r.headers.get("Content-Type", "").lower().startswith("text/"):
-                    raise ValueError("Image response was empty or not an image.")
-                with Image.open(BytesIO(r.content)) as source_image:
-                    image = source_image.convert("RGB")
                 try:
-                    if image.width < 256 or image.height < 256:
-                        raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
-                    temp_path = f"{out_path}.part"
-                    try:
-                        image.save(temp_path, format="JPEG", quality=94, optimize=True)
-                        os.replace(temp_path, out_path)
-                    finally:
-                        if os.path.exists(temp_path):
-                            os.remove(temp_path)
-                finally:
-                    image.close()
-                return out_path
-            except Exception as e:
-                print(f"[Pollinations Image] {model} failed: {e}")
-                last_err = e
-        raise RuntimeError(f"All Pollinations image models failed: {last_err}")
+                    response.raise_for_status()
+                except requests.HTTPError as error:
+                    detail = getattr(response, "text", "")[:500]
+                    if self.api_key:
+                        detail = detail.replace(self.api_key, "[REDACTED]")
+                    raise RuntimeError(
+                        f"NVIDIA chat returned HTTP {response.status_code}: {detail}"
+                    ) from error
+                content = response.json()["choices"][0]["message"]["content"]
+                if isinstance(content, list):
+                    content = "\n".join(
+                        item["text"]
+                        for item in content
+                        if isinstance(item, dict) and isinstance(item.get("text"), str)
+                    )
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("NVIDIA chat response did not contain text.")
+                return clean_json_response(content)
+            except Exception as error:
+                print(f"[NVIDIA Build Text] {model} failed: {error}")
+                last_error = error
+        raise RuntimeError(f"All configured NVIDIA chat models failed: {last_error}")
 
-    def upload_media(self, file_path: str) -> str | None:
-        """Uploads a keyframe image to Pollinations media storage so video models can animate it (I2V)."""
+    def generate_image(self, prompt: str, out_path: str) -> str:
+        endpoints = list(dict.fromkeys((self.image_endpoint, self.image_fallback_endpoint)))
+        for endpoint_index, endpoint in enumerate(endpoints):
+            fallback = endpoint_index > 0
+            print(
+                "[NVIDIA Build Image] Generating vertical keyframe with "
+                f"{'FLUX.2 Klein fallback' if fallback else 'FLUX.3'}..."
+            )
+            response = requests.post(
+                endpoint,
+                headers=self.headers,
+                json={
+                    "mode": "Image Generation",
+                    "prompt": prompt,
+                    "width": 768,
+                    "height": 1344,
+                    "steps": 4 if fallback else 50,
+                    "seed": 0,
+                },
+                timeout=180,
+            )
+            try:
+                response.raise_for_status()
+            except requests.HTTPError as error:
+                detail = getattr(response, "text", "")[:500]
+                if self.api_key:
+                    detail = detail.replace(self.api_key, "[REDACTED]")
+                if response.status_code in {404, 410} and endpoint_index < len(endpoints) - 1:
+                    print(
+                        f"[NVIDIA Build Image] FLUX.3 endpoint returned HTTP {response.status_code}; "
+                        "trying FLUX.2 Klein."
+                    )
+                    continue
+                raise RuntimeError(
+                    f"NVIDIA image endpoint returned HTTP {response.status_code}: {detail}"
+                ) from error
+            break
+        payload = response.json()
+        artifacts = payload.get("artifacts", [])
+        artifact = artifacts[0] if artifacts and isinstance(artifacts[0], dict) else None
+        if artifact and artifact.get("finishReason") != "SUCCESS":
+            raise RuntimeError(
+                f"NVIDIA FLUX.3 image generation ended with {artifact.get('finishReason')!r}."
+            )
+        encoded_image = artifact.get("base64") if artifact else None
+        if not encoded_image:
+            raise ValueError("NVIDIA FLUX.3 response did not contain an image artifact.")
+        if encoded_image.startswith("data:"):
+            encoded_image = encoded_image.split(",", 1)[-1]
+        image_bytes = base64.b64decode(encoded_image, validate=True)
+        if len(image_bytes) < 5000:
+            raise ValueError("NVIDIA FLUX.3 image response was empty or too small.")
+
+        with Image.open(BytesIO(image_bytes)) as source_image:
+            image = source_image.convert("RGB")
+        temp_path = f"{out_path}.part"
         try:
-            with open(file_path, "rb") as f:
-                r = requests.post(
-                    f"{POLLINATIONS_BASE}/upload",
-                    headers=self.headers,
-                    files={"file": (os.path.basename(file_path), f, "image/jpeg")},
-                    timeout=30,
-                )
-            r.raise_for_status()
-            data = r.json()
-            url = data.get("url")
-            if not url and data.get("id"):
-                url = f"{POLLINATIONS_BASE}/{data['id']}"
-            if url:
-                print("[Pollinations Upload] Keyframe uploaded for I2V animation.")
-            return url
-        except Exception as e:
-            print(f"[Pollinations Upload] I2V upload skipped ({e}); will use Text-to-Video.")
-            return None
+            if image.width < 256 or image.height < 256:
+                raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
+            image.save(temp_path, format="JPEG", quality=94, optimize=True)
+            os.replace(temp_path, out_path)
+        finally:
+            image.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        return out_path
 
-    def generate_video(
+
+class KimiApiHub:
+    """Moonshot's official OpenAI-compatible chat completions API."""
+
+    def __init__(
         self,
-        motion_prompt: str,
-        out_path: str,
-        preferred: list[str],
-        duration: int = 5,
-        reference_image_url: str | None = None,
-    ) -> str | None:
-        if getattr(self, "video_generation_unavailable", False):
-            return None
+        api_key: str,
+        model: str = "kimi-k3.1-pro",
+        base_url: str = KIMI_API_BASE,
+    ):
+        self.api_key = api_key.strip()
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        parsed_base = urllib.parse.urlparse(self.base_url)
+        if (
+            parsed_base.scheme != "https"
+            or parsed_base.hostname not in {"api.moonshot.ai", "api.moonshot.cn"}
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            raise ValueError("KIMI_API_BASE_URL must use an official HTTPS Moonshot API host.")
 
-        encoded = urllib.parse.quote(motion_prompt)
-        models = self.build_chain("video", preferred, max_models=5)
+    def chat_json(self, system_prompt: str, user_payload: str, preferred=None) -> dict:
+        if not self.api_key:
+            raise RuntimeError("KIMI_API_KEY is not configured.")
+        model = self.model
+        response = requests.post(
+            f"{self.base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_payload},
+                ],
+                "stream": False,
+            },
+            timeout=180,
+        )
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as error:
+            detail = getattr(response, "text", "")[:500]
+            detail = detail.replace(self.api_key, "[REDACTED]")
+            raise RuntimeError(
+                f"Kimi API returned HTTP {response.status_code}: {detail}"
+            ) from error
+        content = response.json()["choices"][0]["message"]["content"]
+        if isinstance(content, list):
+            content = "\n".join(
+                item["text"]
+                for item in content
+                if isinstance(item, dict) and isinstance(item.get("text"), str)
+            )
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Kimi response did not contain text.")
+        return clean_json_response(content)
 
-        for model in models:
-            attempts = [True, False] if reference_image_url else [False]
-            for use_ref in attempts:
-                root, extension = os.path.splitext(out_path)
-                temp_path = f"{root}.part{extension or '.mp4'}"
-                clip = None
-                try:
-                    mode_tag = "I2V" if use_ref else "T2V"
-                    print(f"[Pollinations Video/{mode_tag}] Animating {duration}s clip with {model}...")
-                    params = [
-                        f"model={urllib.parse.quote(model)}",
-                        f"duration={duration}",
-                        "aspectRatio=9:16",
-                    ]
-                    if use_ref and reference_image_url:
-                        params.append(f"image[0]={urllib.parse.quote(reference_image_url, safe='')}")
-                    url = f"{POLLINATIONS_BASE}/video/{encoded}?{'&'.join(params)}"
-                    r = requests.get(url, headers=self.headers, timeout=210)
-                    r.raise_for_status()
-                    ctype = r.headers.get("Content-Type", "").lower()
-                    if (
-                        "json" in ctype
-                        or "text" in ctype
-                        or len(r.content) < 25000
-                    ):
-                        raise ValueError(f"Non-video response ({ctype}, {len(r.content)} bytes)")
-                    with open(temp_path, "wb") as f:
-                        f.write(r.content)
-                    clip = VideoFileClip(temp_path)
-                    validate_video_clip(clip)
-                    clip.close()
-                    clip = None
-                    os.replace(temp_path, out_path)
-                    print(f"[Pollinations Video/{mode_tag}] Success: {out_path}")
-                    return out_path
-                except requests.HTTPError as e:
-                    if getattr(e.response, "status_code", None) == 402:
-                        self.video_generation_unavailable = True
-                        print(
-                            "[Pollinations Video] Provider returned HTTP 402; "
-                            "skipping further video-model attempts for this run."
-                        )
-                        return None
-                    print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
-                except Exception as e:
-                    print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
-                finally:
-                    if clip is not None:
-                        try:
-                            clip.close()
-                        except Exception as e:
-                            print(f"[Pollinations Video] Could not close failed clip: {e}")
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-        return None
 
-    def generate_music(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
-        encoded = urllib.parse.quote(prompt)
-        for model in self.build_chain("music", preferred, max_models=3):
-            try:
-                print(f"[Pollinations Music] Composing background score via {model}...")
-                url = f"{POLLINATIONS_BASE}/audio/{encoded}?model={urllib.parse.quote(model)}"
-                r = requests.get(url, headers=self.headers, timeout=120)
-                r.raise_for_status()
-                if len(r.content) < 5000:
-                    raise ValueError("Music payload too small.")
-                with open(out_path, "wb") as f:
-                    f.write(r.content)
-                return out_path
-            except Exception as e:
-                print(f"[Pollinations Music] {model} failed: {e}")
-        return None
+class FluxApiHub:
+    """Generate high-quality FLUX images through Black Forest Labs' API."""
 
-    def generate_3d_asset(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
-        encoded = urllib.parse.quote(prompt)
-        for model in self.build_chain("3d", preferred, max_models=2):
-            try:
-                print(f"[Pollinations 3D] Generating GLB via {model}...")
-                url = f"{POLLINATIONS_BASE}/3d/{encoded}?model={urllib.parse.quote(model)}&resolution=low"
-                r = requests.get(url, headers=self.headers, timeout=180)
-                r.raise_for_status()
-                if len(r.content) < 5000:
-                    raise ValueError("3D payload too small.")
-                with open(out_path, "wb") as f:
-                    f.write(r.content)
-                return out_path
-            except Exception as e:
-                print(f"[Pollinations 3D] {model} failed: {e}")
-        return None
+    allowed_api_hosts = {"api.bfl.ai", "api.eu.bfl.ai", "api.us.bfl.ai"}
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = FLUX_API_BASE,
+        model: str = FLUX_MODEL,
+        timeout_seconds: int = 300,
+        poll_interval: float = 1.0,
+    ):
+        self.api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
+        self.model = model.strip("/")
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval = poll_interval
+        parsed_base = urllib.parse.urlparse(self.base_url)
+        if (
+            parsed_base.scheme != "https"
+            or parsed_base.hostname not in self.allowed_api_hosts
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            raise ValueError("FLUX_API_BASE_URL must use an official HTTPS BFL API host.")
+
+    @classmethod
+    def _validate_bfl_url(cls, url: str) -> str:
+        parsed = urllib.parse.urlparse(url)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.hostname not in cls.allowed_api_hosts
+        ):
+            raise ValueError("FLUX returned an invalid polling URL.")
+        return url
+
+    @staticmethod
+    def _save_image(image_bytes: bytes, out_path: str) -> str:
+        if len(image_bytes) < 5000:
+            raise ValueError("FLUX image payload was empty or too small.")
+        with Image.open(BytesIO(image_bytes)) as source_image:
+            image = source_image.convert("RGB")
+        temp_path = f"{out_path}.part"
+        try:
+            if image.width < 256 or image.height < 256:
+                raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
+            image.save(temp_path, format="JPEG", quality=94, optimize=True)
+            os.replace(temp_path, out_path)
+        finally:
+            image.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        return out_path
+
+    def generate_image(self, prompt: str, out_path: str) -> str:
+        if not self.api_key:
+            raise RuntimeError("FLUX_API_KEY is not configured.")
+        print(f"[FLUX] Generating vertical keyframe with {self.model}...")
+        headers = {
+            "x-key": self.api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        response = requests.post(
+            f"{self.base_url}/{self.model}",
+            headers=headers,
+            json={"prompt": prompt, "width": 1024, "height": 1792},
+            timeout=(15, 90),
+        )
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as error:
+            detail = getattr(response, "text", "")[:500]
+            detail = detail.replace(self.api_key, "[REDACTED]")
+            raise requests.HTTPError(
+                f"FLUX image request returned HTTP {response.status_code}: {detail}",
+                response=response,
+            ) from error
+        submission = response.json()
+        polling_url = self._validate_bfl_url(submission.get("polling_url", ""))
+        request_id = submission.get("id")
+        if not request_id:
+            raise ValueError("FLUX did not return a generation request ID.")
+
+        deadline = time.monotonic() + self.timeout_seconds
+        while True:
+            time.sleep(self.poll_interval)
+            poll_response = requests.get(
+                polling_url,
+                headers={"x-key": self.api_key, "Accept": "application/json"},
+                params={"id": request_id},
+                timeout=(15, 60),
+            )
+            poll_response.raise_for_status()
+            result = poll_response.json()
+            status = result.get("status")
+            if status == "Ready":
+                image_url = (result.get("result") or {}).get("sample")
+                parsed_image_url = urllib.parse.urlparse(image_url or "")
+                if (
+                    parsed_image_url.scheme != "https"
+                    or not parsed_image_url.hostname
+                    or not parsed_image_url.hostname.endswith(".bfl.ai")
+                ):
+                    raise ValueError("FLUX completed without a valid HTTPS delivery URL.")
+                image_response = requests.get(image_url, timeout=(15, 120))
+                image_response.raise_for_status()
+                print("[FLUX] Generated image ready.")
+                return self._save_image(image_response.content, out_path)
+            if status in {"Error", "Failed"}:
+                raise RuntimeError(f"FLUX generation failed: {result.get('details', status)}")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"FLUX generation timed out after {self.timeout_seconds} seconds."
+                )
 
 
 class ComfyUIVideoHub:
@@ -621,7 +759,7 @@ class ComfyUIVideoHub:
 
 
 class FalVideoHub:
-    """Hosted Wan2.2 image-to-video generation for runners without a local GPU."""
+    """Hosted Wan 3.0 image-to-video generation for runners without a local GPU."""
 
     endpoint = FAL_VIDEO_ENDPOINT
     queue_hosts = {"queue.fal.run"}
@@ -651,23 +789,22 @@ class FalVideoHub:
         with open(image_path, "rb") as image_file:
             image_data = base64.b64encode(image_file.read()).decode("ascii")
         input_data = {
-            "image_url": f"data:image/jpeg;base64,{image_data}",
+            "start_image_url": f"data:image/jpeg;base64,{image_data}",
             "prompt": prompt,
-            "negative_prompt": (
-                "cartoon, anime, illustration, painting, 2D animation, slideshow, frozen frame, "
-                "motionless subject, warped anatomy, flicker, morphing, text, logo"
-            ),
-            "num_frames": max(81, min(161, round(duration * 16) + 1)),
-            "frames_per_second": 16,
-            "resolution": "720p",
+            "duration": max(2, min(30, int(duration))),
+            "resolution": "1080p",
             "aspect_ratio": "9:16",
+            "audio": False,
+            "enable_prompt_expansion": True,
+            "enable_thinking": True,
+            "enable_safety_checker": True,
         }
         headers = {
             "Authorization": f"Key {self.api_key}",
             "Content-Type": "application/json",
         }
         endpoint_url = f"https://queue.fal.run/{self.endpoint}"
-        print("[Fal Video] Submitting keyframe animation to Wan2.2...")
+        print("[Fal Video] Submitting keyframe animation to Wan 3.0...")
         submission = requests.post(endpoint_url, headers=headers, json=input_data, timeout=(15, 90))
         submission.raise_for_status()
         queue_data = submission.json()
@@ -728,14 +865,146 @@ class FalVideoHub:
                 os.remove(temp_path)
 
 
-class ClaudeHealer:
-    """Self-healing debugger & 1-minute script duration calibrator."""
+class WanApiHub:
+    """Direct Alibaba Model Studio Wan image-to-video API."""
 
-    def __init__(self, api_key: str, model: str, poll_hub: PollinationsHub, text_models: list[str]):
-        self.client = anthropic.Anthropic(api_key=api_key) if api_key else None
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = WAN_API_BASE,
+        model: str = WAN_MODEL,
+        timeout_seconds: int = 1200,
+        poll_interval: int = 15,
+    ):
+        self.api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
         self.model = model
-        self.poll_hub = poll_hub
-        self.text_models = text_models
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval = poll_interval
+        parsed_base = urllib.parse.urlparse(self.base_url)
+        if (
+            parsed_base.scheme != "https"
+            or not parsed_base.hostname
+            or not parsed_base.hostname.endswith(".aliyuncs.com")
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            raise ValueError("WAN_API_BASE_URL must use an official HTTPS Alibaba Cloud host.")
+
+    @staticmethod
+    def _save_valid_video(video_bytes: bytes, out_path: str) -> str:
+        if len(video_bytes) < 25000:
+            raise ValueError("Wan video payload was empty or too small.")
+        root, extension = os.path.splitext(out_path)
+        temp_path = f"{root}.part{extension or '.mp4'}"
+        clip = None
+        try:
+            with open(temp_path, "wb") as video_file:
+                video_file.write(video_bytes)
+            clip = VideoFileClip(temp_path)
+            validate_video_clip(clip)
+            clip.close()
+            clip = None
+            os.replace(temp_path, out_path)
+            print(f"[Wan] Valid moving clip saved: {out_path}")
+            return out_path
+        finally:
+            if clip is not None:
+                clip.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    def generate_video(
+        self,
+        prompt: str,
+        image_path: str,
+        out_path: str,
+        duration: int = 5,
+    ) -> str | None:
+        if not self.api_key:
+            return None
+
+        with open(image_path, "rb") as image_file:
+            image_data = base64.b64encode(image_file.read()).decode("ascii")
+        input_data = {
+            "prompt": prompt[:1500],
+            "negative_prompt": (
+                "low resolution, low quality, blurry, flicker, frozen subject, slideshow, "
+                "morphing, warped anatomy, extra limbs, text, captions, logos"
+            ),
+            "img_url": f"data:image/jpeg;base64,{image_data}",
+        }
+        request_data = {
+            "model": self.model,
+            "input": input_data,
+            "parameters": {
+                "resolution": "1080P",
+                "duration": max(2, min(15, int(duration))),
+                "prompt_extend": True,
+                "shot_type": "single",
+                "watermark": False,
+            },
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "X-DashScope-Async": "enable",
+        }
+        task_endpoint = (
+            f"{self.base_url}/api/v1/services/aigc/video-generation/video-synthesis"
+        )
+        print(f"[Wan] Submitting image-to-video request ({self.model}, 1080P)...")
+        submission_response = requests.post(
+            task_endpoint,
+            headers=headers,
+            json=request_data,
+            timeout=(15, 90),
+        )
+        submission_response.raise_for_status()
+        submission = submission_response.json()
+        task_id = (submission.get("output") or {}).get("task_id")
+        if not task_id:
+            raise ValueError("Wan API did not return a video task ID.")
+
+        deadline = time.monotonic() + self.timeout_seconds
+        status_url = f"{self.base_url}/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}"
+        while True:
+            status_response = requests.get(status_url, headers=headers, timeout=(15, 60))
+            status_response.raise_for_status()
+            task = status_response.json()
+            output = task.get("output") or {}
+            status = output.get("task_status")
+            if status == "SUCCEEDED":
+                video_url = output.get("video_url")
+                parsed_video_url = urllib.parse.urlparse(video_url or "")
+                if (
+                    parsed_video_url.scheme != "https"
+                    or not parsed_video_url.hostname
+                    or not parsed_video_url.hostname.endswith(".aliyuncs.com")
+                ):
+                    raise ValueError("Wan completed without a valid HTTPS video URL.")
+                video_response = requests.get(video_url, timeout=(15, 180))
+                video_response.raise_for_status()
+                return self._save_valid_video(video_response.content, out_path)
+            if status in {"FAILED", "CANCELED", "UNKNOWN"}:
+                raise RuntimeError(
+                    f"Wan video generation failed: {output.get('message') or output.get('code') or status}"
+                )
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Wan video generation timed out after {self.timeout_seconds} seconds."
+                )
+            time.sleep(self.poll_interval)
+
+
+class ClaudeHealer:
+    """Use Claude to repair script data and calibrate narration length."""
+
+    def __init__(self, api_key: str, model: str):
+        if not api_key:
+            raise ValueError("CLAUDE_API_KEY is required.")
+        self.client = anthropic.Anthropic(api_key=api_key)
+        self.model = model
 
     def calibrate_hindi_duration(
         self, data: dict, current_dur: float, min_dur: float, max_dur: float, target_scenes: int
@@ -752,28 +1021,26 @@ class ClaudeHealer:
             f"{action} the script while preserving its immediate hook, one central question, 5-7-second reveal rhythm, "
             f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
             f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
-            f"'image_prompt' and 'motion_prompt') and preserve 'youtube_title', 'youtube_description', "
-            f"'youtube_tags', and 'music_prompt'.\n"
+            f"'image_prompt' and 'motion_prompt'). Keep all scene prompts in this consistent style: "
+            f"{CLAYMATION_STYLE} Animate as expressive anime-inspired, frame-by-frame clay stop motion "
+            f"with readable poses and purposeful camera movement, not smooth generic CGI. Preserve "
+            f"'youtube_title', 'youtube_description', "
+            f"and 'youtube_tags'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
-        if self.client:
-            try:
-                res = self.client.messages.create(
-                    model=self.model,
-                    max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                return clean_json_response(anthropic_response_text(res))
-            except Exception as e:
-                print(f"[Healer] Claude calibrate failed ({e}); trying Pollinations Text...")
-        return self.poll_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
+        res = self.client.messages.create(
+            model=self.model,
+            max_tokens=CLAUDE_JSON_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return clean_json_response(anthropic_response_text(res))
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
         print(f"[Healer] Patching failure at '{step}'...")
         format_rule = (
             f"Return ONLY valid raw JSON with keys: 'script' (165-185 words natural Hindi in Devanagari, "
             f"no emojis or markdown), 'scenes' (array of {target_scenes} objects, each with 'image_prompt' and "
-            f"'motion_prompt' in English), 'music_prompt' (English instrumental prompt), "
+            f"'motion_prompt' in English, using this visual style: {CLAYMATION_STYLE}), "
             f"'youtube_title' (catchy Hindi/Hinglish title under 85 chars + #Shorts), "
             f"'youtube_description' (2-line Hindi hook + 5 hashtags), and 'youtube_tags' (array of 10 strings)."
             if expect_json
@@ -783,86 +1050,26 @@ class ClaudeHealer:
             f"Pipeline crashed at '{step}'.\nFaulty Data: {data}\nError: {trace}\n"
             f"Fix the data so the step succeeds. {format_rule}"
         )
-        if self.client:
-            try:
-                res = self.client.messages.create(
-                    model=self.model,
-                    max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                text = anthropic_response_text(res)
-                return clean_json_response(text) if expect_json else text
-            except Exception as e:
-                print(f"[Healer] Direct Claude failed ({e}); using Pollinations Text...")
-
-        if expect_json:
-            try:
-                return self.poll_hub.chat_json("You are an automated JSON pipeline debugger.", prompt, self.text_models)
-            except Exception:
-                pass
-            return {
-                "script": (
-                    "रुक जाओ! अगर तुमने इस पुराने मंदिर का दरवाज़ा खोला, तो वापस लौटने का कोई रास्ता नहीं बचेगा। "
-                    "एक अंधेरी रात हमारा छोटा मुसाफिर जंगल में रास्ता भटककर इस काई से ढके रहस्यमयी मंदिर में पहुँच गया। "
-                    "अंदर कदम रखते ही हवा एकदम थम गई और पत्थरों की दरारों से अजीब सी हरी रोशनी चमकने लगी। "
-                    "उसे लगा ये कोई साधारण खजाना है, इसलिए वो धीरे-धीरे सीढ़ियाँ उतरता गया। "
-                    "लेकिन तभी, उसके ठीक पीछे की दीवार हिलने लगी और एक विशाल काली परछाईं बाहर निकल आई! "
-                    "उसकी खाली सफेद आँखें सीधे हमारे मुसाफिर पर टिक गईं। वो जान बचाकर भागा, "
-                    "टूटे हुए खंभों से छलांग लगाता हुआ और झूलती बेलों के नीचे से फिसलता हुआ। "
-                    "मगर असली खतरा अभी बाकी था! आगे एक पुराना टूटा हुआ लकड़ी का पुल था और नीचे गहरी काली खाई। "
-                    "जैसे ही वो उस पर दौड़ा, एक-एक करके तख्ते टूटकर नीचे गिरने लगे। "
-                    "पीछे मुड़कर देखा तो वो परछाईं काले धुएं की लहर बनकर हवा में उड़ती हुई ठीक उस पर झपट पड़ी! "
-                    "बचने का कोई रास्ता नहीं बचा था, लेकिन तभी टूटी छत से सूरज की एक तेज़ सुनहरी किरण अंदर आ गिरी। "
-                    "मुसाफिर ने अपनी पूरी ताकत लगाकर रोशनी की तरफ आखिरी छलांग लगाई। "
-                    "सूरज की किरण लगते ही वो राक्षस चीखकर चमकती राख में बदल गया और जंगल फिर से शांत हो गया। "
-                    "और यही वजह है कि आज भी लोग कहते हैं..."
-                ),
-                "scenes": [
-                    {"image_prompt": "photorealistic 3D explorer with a small backpack before a giant mossy temple gate at dusk", "motion_prompt": "the explorer braces and pushes open the heavy stone door as it grinds outward, mist pours through, slow camera dolly-in"},
-                    {"image_prompt": "photorealistic ancient stone temple hallway with glowing emerald cracks and the same 3D explorer", "motion_prompt": "the explorer cautiously walks down the glowing corridor, lantern light sweeps over carvings and green spores drift past camera in a smooth tracking shot"},
-                    {"image_prompt": "same 3D explorer descending mossy temple stairs with a small lantern", "motion_prompt": "the explorer steps down carefully, glancing at the carvings as lantern light flickers across the walls"},
-                    {"image_prompt": "massive dark horned shadow spirit emerging from a temple wall behind the same explorer", "motion_prompt": "black smoke tendrils erupt from the wall and form a towering shadow creature while the explorer gasps and turns"},
-                    {"image_prompt": "cinematic close-up of shadow creature's glowing hollow eyes", "motion_prompt": "ink-like smoke coils around the creature's eyes as it leans toward camera, dramatic slow push-in"},
-                    {"image_prompt": "same 3D explorer sprinting between ancient temple pillars with hanging vines", "motion_prompt": "the explorer sprints and dodges falling rubble, vines whip in the wind, fast side-tracking camera"},
-                    {"image_prompt": "same explorer leaping over a fallen moss-covered stone column", "motion_prompt": "the explorer jumps over the broken pillar and lands running as dust bursts into the air"},
-                    {"image_prompt": "same explorer crossing a crumbling wooden bridge over a dark abyss", "motion_prompt": "bridge planks snap behind the explorer as they run, boards tumble into the chasm, dynamic tracking camera"},
-                    {"image_prompt": "giant wave of black shadow smoke surging across a chasm toward the explorer", "motion_prompt": "the smoke creature lunges across the gap as a gust bends the explorer's clothes and sends debris flying"},
-                    {"image_prompt": "golden beam of sunlight piercing the broken temple ceiling above the explorer", "motion_prompt": "the explorer leaps into the sunbeam while dust and glowing particles spiral upward"},
-                    {"image_prompt": "shadow creature dissolving into luminous wisps as the explorer stands in a lush sunlit valley", "motion_prompt": "the creature bursts into fading golden sparks, the explorer exhales as the camera glides back to reveal the green valley"},
-                ],
-                "music_prompt": "whimsical cinematic orchestral strings building to a triumphant emotional piano finale",
-                "youtube_title": "इस पुराने मंदिर का दरवाज़ा कभी मत खोलना! 😱 #Shorts",
-                "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #3DCGI #ViralHindi",
-                "youtube_tags": ["shorts", "hindi story", "3d cgi", "horror mystery", "viral hindi", "kahani", "short story", "trending"],
-            }
-        return "Photorealistic 3D CGI fantasy forest, explorer sprinting through glowing foliage, cinematic tracking shot"
+        try:
+            res = self.client.messages.create(
+                model=self.model,
+                max_tokens=CLAUDE_JSON_MAX_TOKENS,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text = anthropic_response_text(res)
+            return clean_json_response(text) if expect_json else text
+        except Exception as error:
+            raise RuntimeError(
+                f"Claude could not repair the failed {step} output: {error}"
+            ) from error
 
 
 class APISafeguardManager:
     def __init__(self):
         self.claude_key = os.getenv("CLAUDE_API_KEY", "")
-        self.poll_key = os.getenv("POLLINATIONS_API_KEY", "")
-        self.fal_key = os.getenv("FAL_KEY", "")
         self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
-
-        if not self.poll_key:
-            raise ValueError("CRITICAL: POLLINATIONS_API_KEY is missing in .env or GitHub Secrets.")
-
-        self.prefs = {
-            "text": parse_env_list(
-                "POLLINATIONS_TEXT_MODELS",
-                "openai/gpt-6-luna,z-ai/glm-5.3-flash,openai,claude,gemini",
-            ),
-            "image": parse_env_list("POLLINATIONS_IMAGE_MODELS", "black-forest-labs/flux.1-schnell,tongyi-mai/z-image-turbo,flux"),
-            "video": parse_env_list(
-                "POLLINATIONS_VIDEO_MODELS",
-                "google/veo-3.1-fast,bytedance/seedance-2.5,alibaba/wan-2.2-fast,"
-                "lightricks/ltx-2.5-pro,wan-fast",
-            ),
-            "music": parse_env_list("POLLINATIONS_MUSIC_MODELS", "elevenmusic,music"),
-            "embeddings": parse_env_list("POLLINATIONS_EMBEDDING_MODELS", "openai/text-embedding-3-small"),
-            "3d": parse_env_list("POLLINATIONS_3D_MODELS", "microsoft/trellis-2"),
-        }
+        if not self.claude_key:
+            raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
 
         self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
         self.hindi_rate = os.getenv("HINDI_VOICE_RATE", "+10%")
@@ -871,14 +1078,7 @@ class APISafeguardManager:
         self.max_duration = float(os.getenv("MAX_VIDEO_DURATION", "64"))
         self.target_scenes = int(os.getenv("TARGET_SCENE_COUNT", "11"))
 
-        self.poll = PollinationsHub(self.poll_key)
-        self.comfy = ComfyUIVideoHub(
-            os.getenv("COMFYUI_BASE_URL", ""),
-            os.getenv("COMFYUI_API_KEY", ""),
-            os.getenv("COMFYUI_WORKFLOW_PATH", "comfyui_ltx_api_workflow.json"),
-        )
-        self.fal = FalVideoHub(self.fal_key)
-        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.poll, self.prefs["text"])
+        self.healer = ClaudeHealer(self.claude_key, self.claude_model)
 
     def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
         for attempt in range(retries):
@@ -886,6 +1086,10 @@ class APISafeguardManager:
                 return func(**kwargs)
             except Exception as e:
                 print(f"[Warning] {step_name} failed (Attempt {attempt + 1}/{retries}): {e}")
+                response = getattr(e, "response", None)
+                status_code = getattr(response, "status_code", None)
+                if status_code is not None and 400 <= status_code < 500:
+                    raise
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)
                     kwargs["context"] = self.healer.fix_error(
@@ -901,20 +1105,24 @@ class APISafeguardManager:
 
 class PeakTrendCrawler:
     """
-    Multi-source topic discovery focused on mathematics, science, social science,
-    general knowledge, and history.
+    Global topic discovery across current trends, news, and community discussion.
     """
 
     NICHE_ANCHOR = (
-        "accurate, fascinating educational stories about mathematics, science, social science, "
-        "general knowledge, and world or Indian history; explainable facts with a compelling story"
+        "globally relevant, accurate, entertaining stories spanning science, space exploration, "
+        "history, human behavior, technology, culture, humor, and everyday life"
     )
     SCHEDULED_FALLBACK_TOPICS = {
-        "mathematics": "गणित में शून्य से भाग देना क्यों संभव नहीं है?",
-        "science": "आसमान नीला क्यों दिखाई देता है?",
-        "social_sciences": "समाजों में पैसा और भरोसा कैसे विकसित हुए?",
-        "general_knowledge": "कुछ देशों में सड़क पर बाईं ओर गाड़ी क्यों चलाते हैं?",
-        "history": "कागज़ ने दुनिया के इतिहास को कैसे बदल दिया?",
+        "mathematics": "शून्य से भाग देने पर गणित क्यों टूट जाता है?",
+        "science": "ऑक्टोपस के तीन दिल और नीला खून क्यों है?",
+        "space_exploration": "अंतरिक्ष में पानी की बूँदें तैरकर विशाल गोले जैसी क्यों बन जाती हैं?",
+        "social_sciences": "लोग अनजान लोगों की मदद करने का फैसला कैसे करते हैं?",
+        "general_knowledge": "दुनिया के कुछ देशों में सड़क की उलटी तरफ़ क्यों चलते हैं?",
+        "history": "इतिहास की सबसे अजीब और मज़ेदार गलतफहमियों में से एक कौन-सी थी?",
+        "technology": "अंतरिक्ष यात्री बिना गुरुत्वाकर्षण के पानी पीते समय क्या अजीब देखते हैं?",
+        "internet_culture": "इंटरनेट पर एक मामूली-सी बात रातोंरात सबको क्यों हँसा देती है?",
+        "arts_and_culture": "दुनिया के अलग-अलग हिस्सों में लोग एक ही चीज़ को बिल्कुल अलग क्यों मनाते हैं?",
+        "human_stories": "एक छोटी-सी मानवीय मदद ने पूरे समुदाय की कहानी कैसे बदल दी?",
     }
     DOMAIN_KEYWORDS = {
         "mathematics": (
@@ -940,14 +1148,20 @@ class PeakTrendCrawler:
             "planet", "astronomy", "ocean", "climate", "species", "animal", "nature", "wildlife",
             "environment", "earthquake", "volcano",
         ),
+        "space_exploration": (
+            "space", "space exploration", "astronaut", "spaceflight", "space flight", "space station",
+            "space mission", "rocket launch", "moon landing", "mars rover", "spacex",
+            "artemis mission", "iss",
+        ),
         "technology": (
             "technology", "tech", "artificial intelligence", " ai ", "robot", "robotics", "software",
             "computer", "internet", "cyber", "digital", "app", "startup", "gadget", "invention",
             "inventor", "engineering",
         ),
         "internet_culture": (
-            "viral", "meme", "reddit", "youtube", "tiktok",             "internet culture",
+            "viral", "meme", "reddit", "youtube", "tiktok", "internet culture",
             "social media", "online trend", "streamer", "influencer", "creator",
+            "funny", "hilarious", "absurd", "bizarre",
         ),
         "arts_and_culture": (
             "culture", "cultural", "music", "film", "movie", "art", "artist", "book", "literature",
@@ -975,6 +1189,7 @@ class PeakTrendCrawler:
         if matches_domain("mathematics"):
             return "mathematics"
         for domain in (
+            "space_exploration",
             "social_sciences",
             "science",
             "technology",
@@ -994,13 +1209,7 @@ class PeakTrendCrawler:
         current = now or datetime.now(timezone.utc)
         if current.tzinfo is None:
             current = current.replace(tzinfo=timezone.utc)
-        categories = (
-            "mathematics",
-            "science",
-            "social_sciences",
-            "general_knowledge",
-            "history",
-        )
+        categories = tuple(PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS)
         slot = 1 if current.astimezone(timezone.utc).hour >= 14 else 0
         index = (current.astimezone(timezone.utc).date().toordinal() * 2 + slot) % len(categories)
         return categories[index]
@@ -1045,19 +1254,20 @@ class PeakTrendCrawler:
         return float(digits) if digits else 100.0
 
     @staticmethod
-    def _fetch_google_trends(geos=("IN", "US")) -> list[dict]:
-        candidates = []
+    def _fetch_google_trends(geos=("IN", "US", "GB", "CA", "AU", "JP", "DE", "BR", "MX")) -> list[dict]:
         ns = {"ht": "https://trends.google.com/trending/rss"}
-        for geo in geos:
+
+        def fetch_geo(geo):
             try:
-                r = requests.get(
+                response = requests.get(
                     "https://trends.google.com/trending/rss",
                     params={"geo": geo},
                     headers={"User-Agent": "Mozilla/5.0"},
-                    timeout=15,
+                    timeout=10,
                 )
-                r.raise_for_status()
-                root = ET.fromstring(r.content)
+                response.raise_for_status()
+                root = ET.fromstring(response.content)
+                candidates = []
                 for item in root.findall(".//item")[:10]:
                     title_el = item.find("title")
                     if title_el is None or not title_el.text:
@@ -1078,79 +1288,131 @@ class PeakTrendCrawler:
                             "base_score": score,
                         }
                     )
-            except Exception as e:
-                print(f"[Crawler] Google Trends ({geo}) warning: {e}")
-        return candidates
+                return candidates
+            except Exception as error:
+                print(f"[Crawler] Google Trends ({geo}) warning: {error}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=9) as executor:
+            return [
+                candidate
+                for batch in executor.map(fetch_geo, geos)
+                for candidate in batch
+            ]
 
     @staticmethod
-    def _fetch_google_news_india() -> list[dict]:
+    def _fetch_google_news_global() -> list[dict]:
+        geographies = (
+            ("US", "en-US"),
+            ("IN", "en-IN"),
+            ("GB", "en-GB"),
+            ("CA", "en-CA"),
+            ("AU", "en-AU"),
+            ("JP", "ja-JP"),
+            ("DE", "de-DE"),
+            ("BR", "pt-BR"),
+            ("MX", "es-419"),
+        )
         feeds = [
-            ("https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en", "world_and_current_events"),
             (
-                "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=en-IN&gl=IN&ceid=IN:en",
-                "science",
-            ),
-            (
-                "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
-                "technology",
-            ),
-            (
-                "https://news.google.com/rss/search?q=history+OR+archaeology+OR+ancient+civilization&hl=en-IN&gl=IN&ceid=IN:en",
-                "history",
-            ),
-            (
-                "https://news.google.com/rss/search?q=internet+culture+OR+viral+trend+OR+unusual+human+story&hl=en-IN&gl=IN&ceid=IN:en",
-                "internet_culture",
-            ),
+                f"https://news.google.com/rss?hl={language}&gl={geo}&ceid={geo}:en",
+                "global headlines",
+                geo,
+            )
+            for geo, language in geographies
         ]
-        candidates = []
-        for url, feed_domain in feeds:
+        searches = (
+            ("space exploration OR astronaut OR NASA mission OR space station", "space_exploration", ("US", "IN", "GB")),
+            ("funny history OR history meme OR bizarre historical story OR strange historical fact", "history", ("US", "IN", "GB")),
+            ("weird science OR surprising discovery OR strange animal behavior", "science", ("US", "GB")),
+            ("funny human interest story OR unusual people OR uplifting community story", "human_stories", ("US", "IN", "GB")),
+            ("technology invention OR surprising technology story", "technology", ("US", "IN")),
+            ("culture OR food OR language OR unusual tradition", "arts_and_culture", ("IN", "GB")),
+        )
+        for query, domain, regions in searches:
+            for geo, language in geographies:
+                if geo not in regions:
+                    continue
+                feeds.append(
+                    (
+                        "https://news.google.com/rss/search",
+                        domain,
+                        geo,
+                        {"q": query, "hl": language, "gl": geo, "ceid": f"{geo}:en"},
+                    )
+                )
+
+        def fetch_feed(feed):
+            url, feed_domain, geo, *params = feed
             try:
-                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-                r.raise_for_status()
-                root = ET.fromstring(r.content)
-                for idx, item in enumerate(root.findall(".//item")[:6]):
-                    title_el = item.find("title")
-                    if title_el is not None and title_el.text:
-                        clean_title = title_el.text.split(" - ")[0].strip()
-                        candidates.append(
-                            {
-                                "title": clean_title,
-                                "source": f"GoogleNews-IN-{feed_domain}",
-                                "domain": feed_domain,
-                                "base_score": 65.0 - idx * 4.0,
-                            }
-                        )
-            except Exception:
-                continue
-        return candidates
+                response = requests.get(
+                    url,
+                    params=params[0] if params else None,
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=10,
+                )
+                response.raise_for_status()
+                root = ET.fromstring(response.content)
+                items = []
+                for index, item in enumerate(root.findall(".//item")[:6]):
+                    title_element = item.find("title")
+                    if title_element is None or not title_element.text:
+                        continue
+                    title = title_element.text.split(" - ")[0].strip()
+                    candidate = {
+                        "title": title,
+                        "source": f"GoogleNews-{geo}-{feed_domain}",
+                        "base_score": 65.0 - index * 4.0,
+                    }
+                    if feed_domain != "global headlines":
+                        candidate["domain"] = feed_domain
+                    items.append(candidate)
+                return items
+            except Exception as error:
+                print(f"[Crawler] Google News ({geo}/{feed_domain}) warning: {error}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=12) as executor:
+            return [
+                candidate
+                for batch in executor.map(fetch_feed, feeds)
+                for candidate in batch
+            ]
 
     @staticmethod
     def _fetch_reddit_velocity() -> list[dict]:
         subreddits = [
-            ("AskHistorians", 1.35),
-            ("IndianHistory", 1.3),
-            ("history", 1.25),
-            ("science", 1.25),
-            ("space", 1.2),
-            ("technology", 1.15),
-            ("Damnthatsinteresting", 1.2),
-            ("todayilearned", 1.2),
-            ("indiasocial", 1.15),
+            ("space", 1.3),
+            ("SpaceX", 1.2),
+            ("HistoryMemes", 1.35),
+            ("AskHistorians", 1.3),
+            ("history", 1.2),
+            ("science", 1.2),
+            ("todayilearned", 1.3),
+            ("Damnthatsinteresting", 1.25),
+            ("interestingasfuck", 1.15),
+            ("funny", 1.25),
+            ("Unexpected", 1.15),
+            ("AskReddit", 1.1),
+            ("technology", 1.1),
+            ("MildlyInteresting", 1.15),
+            ("MadeMeSmile", 1.1),
             ("UnresolvedMysteries", 1.1),
         ]
-        candidates = []
         now = datetime.now(timezone.utc).timestamp()
         headers = {"User-Agent": "StoryTellersVideoBot/4.0"}
-        for sub, boost in subreddits:
+
+        def fetch_subreddit(subreddit):
+            sub, boost = subreddit
             try:
-                r = requests.get(
+                response = requests.get(
                     f"https://www.reddit.com/r/{sub}/hot.json?limit=5",
                     headers=headers,
-                    timeout=12,
+                    timeout=10,
                 )
-                r.raise_for_status()
-                for post in r.json()["data"]["children"]:
+                response.raise_for_status()
+                candidates = []
+                for post in response.json()["data"]["children"]:
                     d = post["data"]
                     if d.get("stickied") or d.get("over_18"):
                         continue
@@ -1167,18 +1429,26 @@ class PeakTrendCrawler:
                             "base_score": score,
                         }
                     )
-            except Exception:
-                continue
-        return candidates
+                return candidates
+            except Exception as error:
+                print(f"[Crawler] Reddit r/{sub} warning: {error}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=12) as executor:
+            return [
+                candidate
+                for batch in executor.map(fetch_subreddit, subreddits)
+                for candidate in batch
+            ]
 
     @staticmethod
     def get_best_viral_topic(sg: APISafeguardManager) -> str:
-        print("[Crawler] Running Peak Multi-Source Viral Scan (India + Global)...")
+        print("[Crawler] Scanning global trends, news, space/history feeds, and community discussions...")
         used = PeakTrendCrawler._load_used_topics()
 
         raw_pool = (
-            PeakTrendCrawler._fetch_google_trends(("IN", "US"))
-            + PeakTrendCrawler._fetch_google_news_india()
+            PeakTrendCrawler._fetch_google_trends()
+            + PeakTrendCrawler._fetch_google_news_global()
             + PeakTrendCrawler._fetch_reddit_velocity()
         )
 
@@ -1218,72 +1488,51 @@ class PeakTrendCrawler:
             if len(top_pool) == 30:
                 break
 
-        titles = [item["title"] for item in top_pool]
-        vectors = sg.poll.embed_texts([PeakTrendCrawler.NICHE_ANCHOR] + titles, sg.prefs["embeddings"])
-        if vectors:
-            anchor = np.array(vectors[0])
-            for idx, vec in enumerate(vectors[1:]):
-                v = np.array(vec)
-                sim = float(np.dot(anchor, v) / ((np.linalg.norm(anchor) * np.linalg.norm(v)) + 1e-9))
-                top_pool[idx]["final_score"] = top_pool[idx]["base_score"] * (0.6 + max(0.0, sim))
-        else:
-            for item in top_pool:
-                item["final_score"] = item["base_score"]
+        scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
+        for item in top_pool:
+            title = item["title"].lower()
+            appeal_bonus = 0
+            if any(term in title for term in ("funny", "hilarious", "absurd", "bizarre", "unexpected")):
+                appeal_bonus += 18
+            if any(term in title for term in ("astronaut", "space", "history", "animal", "human")):
+                appeal_bonus += 8
+            if item["domain"] == scheduled_domain:
+                appeal_bonus += 16
+            item["final_score"] = item["base_score"] + appeal_bonus
 
         top_pool.sort(key=lambda x: x["final_score"], reverse=True)
-        scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
-        if scheduled_domain:
-            scheduled_candidates = [
-                item for item in top_pool if item["domain"] == scheduled_domain
-            ]
-            if scheduled_candidates:
-                shortlist = PeakTrendCrawler._diverse_shortlist(scheduled_candidates)
-            else:
-                fallback_topic = PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS[scheduled_domain]
-                print(
-                    f"[Crawler] No trending candidates for scheduled domain {scheduled_domain}; "
-                    "using its evergreen fallback."
-                )
-                PeakTrendCrawler._save_used_topic(fallback_topic)
-                return fallback_topic
-        else:
-            shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
+        shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
 
         shortlist_text = "\n".join(
             f"{i + 1}. [Domain: {c['domain']} | Source: {c['source']}] {c['title']}"
             for i, c in enumerate(shortlist)
         )
         selector_prompt = (
-            "You select topics for Story Tellers, a factual, entertaining short-story channel. "
-            "Pick the strongest accurate, story-worthy topic from the list for a 60-second Hindi animated Short. "
-            "Prioritize a fresh, specific angle with an instantly understandable mystery, vivid visual potential, "
-            "and a surprising answer supported by reliable facts; do not choose a topic only because it is trending. "
-            "Prioritize mathematics, science, social science, general knowledge, and world or Indian history. "
-            "Prefer the scheduled subject when one is specified, and choose a different subject area across "
-            "scheduled runs. Avoid unrelated internet trends, celebrity gossip, outrage bait, and routine "
-            "political or sports-score headlines. "
-            "Do not invent facts or promise a revelation the evidence cannot deliver. Give a compelling angle "
-            "that clearly distinguishes confirmed facts from dramatization.\n"
-            f"Scheduled subject focus: {scheduled_domain or 'manual run; choose the best educational topic'}.\n"
+            "You are the global trend editor for an entertaining, factual short-video channel. "
+            "Choose the strongest topic for a one-minute Hindi animated story from candidates gathered across "
+            "multiple countries, news feeds, and online communities. Optimize for human interest and shareability: "
+            "an immediately understandable curiosity gap, vivid visual potential, surprise, emotional warmth, "
+            "playful humor, or a delightful real-world oddity. Give funny space exploration and amusing historical "
+            "episodes a strong chance when the source supports them. Also welcome science, nature, technology, "
+            "human behavior, culture, everyday mysteries, and uplifting or extraordinary human stories. "
+            "Prefer a specific, timely topic with a factual payoff over generic clickbait or a topic chosen only "
+            "for raw popularity. Avoid graphic tragedy, harassment, humiliation, partisan outrage, and celebrity "
+            "gossip. Never invent or embellish facts; distinguish documented facts from clearly signaled comedy.\n"
+            f"Scheduled topic preference (a preference, not a restriction): {scheduled_domain or 'none'}.\n"
             f"Topics:\n{shortlist_text}\n"
-            'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short compelling Hindi story angle"}'
+            'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short, factual, highly engaging Hindi story angle"}'
         )
 
         chosen_title = shortlist[0]["title"]
         chosen_angle = chosen_title
         try:
-            if sg.claude_key:
-                client = anthropic.Anthropic(api_key=sg.claude_key)
-                res = client.messages.create(
-                    model=sg.claude_model,
-                    max_tokens=CLAUDE_SELECTOR_MAX_TOKENS,
-                    messages=[{"role": "user", "content": selector_prompt}],
-                )
-                picked = clean_json_response(anthropic_response_text(res))
-            else:
-                picked = sg.poll.chat_json(
-                    "You are a viral Hindi YouTube Shorts producer.", selector_prompt, sg.prefs["text"]
-                )
+            client = anthropic.Anthropic(api_key=sg.claude_key)
+            res = client.messages.create(
+                model=sg.claude_model,
+                max_tokens=CLAUDE_SELECTOR_MAX_TOKENS,
+                messages=[{"role": "user", "content": selector_prompt}],
+            )
+            picked = clean_json_response(anthropic_response_text(res))
 
             idx = max(0, min(len(shortlist) - 1, int(picked.get("chosen_index", 1)) - 1))
             chosen_title = shortlist[idx]["title"]
@@ -1311,8 +1560,8 @@ class IntelligenceCore:
 
         n_scenes = self.sg.target_scenes
         prompt = f"""
-You are the Hindi story writer for Story Tellers, a channel sharing fascinating stories from history, science, technology, nature, internet culture, arts, and human experience.
-Create an original, ADDICTIVE, suspenseful, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
+You are the Hindi story writer for Story Tellers, a global channel sharing entertaining, factual stories about science, space exploration, history, technology, nature, culture, humor, and human experience.
+Create an original, highly engaging, suspenseful, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
 TOPIC: {topic}
 
 STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
@@ -1324,11 +1573,13 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 6. Suspense and clarity: Hold the strongest supported explanation until the final third, while giving enough clues to make it fair. Use concrete sensory details, remove filler and repetition, and keep the story understandable on first listen.
 7. Payoff and loop: Answer the opening question clearly, then end with a short phrase or image that connects naturally back to the opening without withholding the promised answer.
 8. Accuracy: Treat factual history, science, and current events responsibly. Do not invent dates, quotes, discoveries, or other real-world facts, and never present fiction as verified news. Keep established facts distinct from any clearly framed dramatization.
+9. Human appeal: Make the story accessible to a curious general audience. When the verified topic allows it, use light observational humor, an unexpected human detail, a playful contrast, or an uplifting moment; never force jokes into tragedy or misrepresent real people.
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Photorealistic, high-end 3D CGI film frame with believable anatomy, physically based materials, realistic surfaces, natural light and atmospheric depth, vertical 9:16. Scene 1 is the opening frame: show the hook instantly with a clear focal subject, readable expression or striking scale, and strong foreground/background contrast; no establishing shot or title card.
-- "motion_prompt": Depict the exact story beat as continuous, lifelike 3D motion with believable weight, momentum, contact, and environmental response. Move characters and surroundings (for example cloth, dust, water, foliage, or machinery when present) and specify one purposeful camera move. No frozen subjects, slideshow motion, sudden cuts, or morphing.
+- "image_prompt": {CLAYMATION_STYLE} Depict the exact story beat with a strong focal subject, readable foreground and background, and a distinct composition. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale; no establishing shot or title card.
+- "motion_prompt": Animate the exact story beat as expressive anime-inspired claymation, using deliberate frame-by-frame poses, readable silhouettes, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
+- "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
 YOUTUBE METADATA RULES:
@@ -1337,27 +1588,22 @@ YOUTUBE METADATA RULES:
 - "youtube_tags": Array of 10 relevant Hindi and English search terms about this story; avoid unrelated trend tags.
 
 Return ONLY raw JSON with keys:
-"script", "scenes", "music_prompt", "youtube_title", "youtube_description", "youtube_tags"
+"script", "scenes", "youtube_title", "youtube_description", "youtube_tags"
 """
-        if self.claude:
-            print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
-            res = self.claude.messages.create(
-                model=self.sg.claude_model,
-                max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            return clean_json_response(anthropic_response_text(res))
-
-        return self.sg.poll.chat_json(
-            "You are India's top viral Hindi YouTube Shorts storyteller.", prompt, self.sg.prefs["text"]
+        print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
+        res = self.claude.messages.create(
+            model=self.sg.claude_model,
+            max_tokens=CLAUDE_JSON_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
         )
+        return clean_json_response(anthropic_response_text(res))
 
     def enrich_cinematics(self, data: dict, context=None) -> dict:
         payload_data = context if isinstance(context, dict) else data
         n_scenes = self.sg.target_scenes
-        print("[Tier 2] Pollinations Text sharpening 1-min Hindi hook & I2V motion prompts...")
+        print("[Tier 2] Claude refining the Hindi hook and 3D scene prompts...")
         system_prompt = (
-            "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
+            "You are a suspense-story editor and anime-inspired claymation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
             "start on the most intriguing supported detail, and build around one easy-to-follow viewer question. "
             "Plant clues before reveals and deliver a new clue or mini-payoff every 5-7 seconds; each reveal must be "
@@ -1366,21 +1612,43 @@ Return ONLY raw JSON with keys:
             "opening naturally. Never add unsupported real-world claims or misleading clickbait. "
             "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
             f"Ensure exactly {n_scenes} scenes follow the script in order, preserving character appearance when characters are present. "
+            "Preserve or add a concise math_formula in scenes that explain a mathematical or scientific relationship; "
+            "use only basic LaTeX operators and safe commands (frac, sqrt, pi, theta, Delta, times, cdot), without "
+            "text, input, or custom LaTeX commands. Omit math_formula where it does not help explain the scene. "
             "Make scene 1 a scroll-stopping vertical opening frame that visualizes the spoken hook immediately, with a clear "
             "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
-            "Make every English image_prompt a photorealistic high-end 3D CGI film frame with physically based materials, "
-            "lifelike surfaces, natural lighting, atmospheric depth, and consistent character appearance. "
-            "Make every motion_prompt a continuous, lifelike 3D action with believable weight, momentum, contact, "
-            "moving surroundings, and a purposeful camera move. Avoid frozen subjects, slideshow motion, morphing, "
-            "text, captions, and logos. "
+            f"Make every English image_prompt use this consistent original visual style: {CLAYMATION_STYLE} "
+            "Keep each beat concrete, with a strong focal subject and distinct, readable composition. "
+            "Make every motion_prompt expressive anime-inspired, frame-by-frame claymation with deliberate poses, "
+            "small anticipation and follow-through, moving handmade surroundings, and one purposeful camera move. "
+            "Use gentle visual comedy only where it fits the facts. Avoid frozen subjects, slideshow motion, "
+            "morphing, generic glossy CGI, text, captions, and logos. "
             "Sharpen the specific, accurate curiosity-gap youtube_title (under 85 characters + #Shorts), concise Hindi "
             "description, and topic-relevant tags; avoid generic or unrelated hashtags. "
-            "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
+            "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
-        return self.sg.poll.chat_json(
-            system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
+        response = self.claude.messages.create(
+            model=self.sg.claude_model,
+            max_tokens=CLAUDE_JSON_MAX_TOKENS,
+            messages=[
+                {
+                    "role": "user",
+                    "content": (
+                        f"{system_prompt}\n\nDraft JSON:\n"
+                        f"{json.dumps(payload_data, ensure_ascii=False)}"
+                    ),
+                }
+            ],
         )
+        try:
+            return clean_json_response(anthropic_response_text(response))
+        except json.JSONDecodeError as parse_error:
+            print(
+                "[Tier 2] Claude returned malformed JSON; preserving the unrefined "
+                f"draft instead: {parse_error}"
+            )
+            return payload_data
 
 
 class MediaEngine:
@@ -1454,89 +1722,32 @@ class MediaEngine:
     def generate_animated_scene(
         scene_obj: dict | str,
         idx: int,
-        sg: APISafeguardManager,
-        use_ai_video: bool = True,
-        require_ai_video: bool = False,
         context=None,
     ) -> tuple[str, str]:
-        """Create a photorealistic CGI keyframe and require generated motion when requested."""
+        """Create a real Blender animation or a Manim equation scene."""
+        scene_data = dict(scene_obj) if isinstance(scene_obj, dict) else {"image_prompt": str(scene_obj)}
         if isinstance(context, str):
-            img_prompt = context
-            mot_prompt = f"dynamic action motion, {context}, smooth camera movement, floating particles"
-        elif isinstance(scene_obj, dict):
-            img_prompt = scene_obj.get("image_prompt", "photorealistic 3D explorer in a mossy forest")
-            mot_prompt = scene_obj.get("motion_prompt", f"active character movement, {img_prompt}")
-        else:
-            img_prompt = str(scene_obj)
-            mot_prompt = f"active character movement, {img_prompt}"
+            scene_data = {"image_prompt": context, "motion_prompt": context}
+        scene_data["scene_index"] = idx
 
-        styled_img = (
-            "Photorealistic high-end 3D CGI film frame, believable anatomy and proportions, physically based "
-            "materials, realistic stone, skin, fabric, water and foliage, natural cinematic lighting, "
-            "volumetric atmosphere, lens depth of field, fine texture detail, vertical 9:16. Keep character "
-            "identity, face, outfit and props consistent across scenes. No illustration, anime, text, captions, "
-            "logos, borders or extra characters. "
-            f"Scene details: {img_prompt}"
-        )
-        styled_motion = (
-            "Photorealistic cinematic 3D CGI video, one continuous coherent shot with real-time natural motion. "
-            "Maintain visible, motivated movement throughout the shot: animate the subject with believable weight, "
-            "inertia, balance, facial micro-expressions and physical contact; make the surrounding environment respond "
-            "naturally with moving dust, cloth, hair, water, foliage or debris when present. Use realistic material "
-            "response, natural light, atmospheric depth, cinematic composition and a deliberate smooth camera move. "
-            "Preserve identity and scene geometry. No frozen subjects, slideshow motion, sudden cuts, camera shake, "
-            "morphing, text or logos. "
-            f"Animate this exact story action: {mot_prompt}"
-        )
+        if scene_data.get("math_formula"):
+            from manim_renderer import render_formula_scene
 
-        img_path = sg.poll.generate_image(styled_img, f"scene_{idx}.jpg", sg.prefs["image"])
-
-        if use_ai_video:
-            comfy_hub = getattr(sg, "comfy", None)
-            if comfy_hub and comfy_hub.enabled:
-                try:
-                    comfy_video = comfy_hub.generate_video(
-                        styled_motion,
-                        img_path,
-                        f"scene_{idx}.mp4",
-                    )
-                    if comfy_video:
-                        return ("video", comfy_video)
-                except Exception as e:
-                    print(f"[Media] ComfyUI/LTX failed for scene {idx}: {e}; trying fal.ai.")
-
-            fal_hub = getattr(sg, "fal", None)
-            if fal_hub and fal_hub.api_key:
-                try:
-                    fal_video = fal_hub.generate_video(
-                        styled_motion,
-                        img_path,
-                        f"scene_{idx}.mp4",
-                        duration=5,
-                    )
-                    if fal_video:
-                        return ("video", fal_video)
-                except Exception as e:
-                    print(f"[Media] Fal Wan2.2 failed for scene {idx}: {e}; trying Pollinations.")
-
-            ref_url = sg.poll.upload_media(img_path)
-            vid_path = sg.poll.generate_video(
-                styled_motion,
+            math_video = render_formula_scene(
+                scene_data["math_formula"],
                 f"scene_{idx}.mp4",
-                sg.prefs["video"],
-                duration=5,
-                reference_image_url=ref_url,
             )
-            if vid_path:
-                return ("video", vid_path)
-            if require_ai_video:
-                raise RuntimeError(
-                    f"Scene {idx} has no validated moving video from ComfyUI/LTX, Fal, or Pollinations. "
-                    "Refusing to publish a still-image fallback in full-video mode."
-                )
-            print(f"[Media] Scene {idx} falling back to dynamic motion-pan + particles image.")
+            return ("video", math_video)
 
-        return ("image", img_path)
+        from blender_renderer import render_blender_scene
+
+        video_path = render_blender_scene(scene_data, f"scene_{idx}.mp4", duration=5)
+        clip = VideoFileClip(video_path)
+        try:
+            validate_video_clip(clip)
+        finally:
+            clip.close()
+        return ("video", video_path)
 
 
 class Assembler:
@@ -1620,11 +1831,67 @@ class Assembler:
         return Assembler._cover_fit(clip, CANVAS_SIZE, overscan=1.0).set_duration(scene_dur)
 
     @staticmethod
+    def _burn_subtitles(video_path: str, subtitle_path: str):
+        if not os.path.isfile(subtitle_path) or os.path.getsize(subtitle_path) == 0:
+            return
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg is required to burn Hindi captions into the video.")
+
+        escaped_path = os.path.abspath(subtitle_path).replace("\\", "/")
+        escaped_path = escaped_path.replace(":", "\\:").replace("'", "\\'")
+        style = (
+            "FontName=Noto Sans Devanagari,FontSize=48,PrimaryColour=&H00FFFFFF&,"
+            "OutlineColour=&H80070B17&,BackColour=&HA0070B17&,BorderStyle=3,"
+            "Outline=7,Shadow=0,Alignment=2,MarginL=90,MarginR=90,MarginV=260,WrapStyle=2"
+        )
+        subtitle_filter = f"subtitles=filename='{escaped_path}':force_style='{style}'"
+        temporary_path = f"{video_path}.captioned.mp4"
+        try:
+            result = subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    video_path,
+                    "-vf",
+                    subtitle_filter,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "18",
+                    "-c:a",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    temporary_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+            if result.returncode:
+                detail = (result.stderr or result.stdout or "No FFmpeg output")[-4000:]
+                raise RuntimeError(f"Unable to burn Hindi captions into the video: {detail}")
+            if not os.path.isfile(temporary_path) or os.path.getsize(temporary_path) < 1000:
+                raise RuntimeError("FFmpeg completed without producing the captioned video.")
+            os.replace(temporary_path, video_path)
+        finally:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+
+    @staticmethod
     def render(
         audio_path: str,
         scene_assets: list[tuple[str, str]],
         music_path: str | None = None,
         output_path: str = "final_hindi_short.mp4",
+        subtitle_path: str | None = None,
     ):
         print(f"[Assembler] Stitching {len(scene_assets)} moving scenes into 1080x1920 vertical video...")
         voice = AudioFileClip(audio_path)
@@ -1669,6 +1936,8 @@ class Assembler:
             bgm.close()
         for c in clips:
             c.close()
+        if subtitle_path:
+            Assembler._burn_subtitles(output_path, subtitle_path)
         print(f"[Done] Saved 1-minute moving Hindi Short to: {output_path}")
 
 
@@ -1695,27 +1964,25 @@ def save_youtube_metadata(enriched: dict, topic: str):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="1-Min Peak Hindi Photorealistic 3D CGI Shorts Engine")
-    parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
-    parser.add_argument(
-        "--profile",
-        choices=["full-video", "hybrid", "budget"],
-        default="hybrid",
-        help="full-video = require AI-generated motion in every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
+    parser = argparse.ArgumentParser(
+        description="Hindi educational Shorts engine with Claude, Blender, Manim, and LaTeX"
     )
-    parser.add_argument("--export-3d", action="store_true", help="Also generate a 3D .glb asset")
-    parser.add_argument("--list-models", action="store_true", help="Print live Pollinations models and exit")
+    parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
+    parser.add_argument("--list-models", action="store_true", help="Print configured generation tools and exit")
     args = parser.parse_args()
 
     sg = APISafeguardManager()
-    sg.poll.check_balance()
 
     if args.list_models:
-        print(json.dumps(sg.poll.catalog, indent=2))
+        print(json.dumps(
+            {
+                "script_generation": f"Claude ({sg.claude_model})",
+                "3d_animation": "Blender EEVEE claymation",
+                "math_animation": "Manim + LaTeX",
+            },
+            indent=2,
+        ))
         return
-
-    if not sg.claude_key:
-        raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
 
     brain = IntelligenceCore(sg)
 
@@ -1764,47 +2031,27 @@ async def main():
 
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
+    caption_count = prepare_caption_srt(enriched["script"], dur)
+    print(f"[Captions] Prepared {caption_count} word-timed Hindi caption beats.")
 
-    # 5. Background Score via Pollinations Music
-    music_prompt = enriched.get("music_prompt", "cinematic suspense building to an emotional piano finale")
-    music_file = sg.poll.generate_music(music_prompt, "bgm.mp3", sg.prefs["music"])
-
-    # 6. Generate moving scenes (Fal Wan2.2 I2V, then Pollinations)
+    # 5. Render every visual scene locally with Blender or Manim.
     assets = []
     scenes = enriched.get("scenes", [])
     for i, scene_obj in enumerate(scenes):
-        if args.profile == "full-video":
-            use_video = True
-        elif args.profile == "hybrid":
-            use_video = i < 4
-        else:
-            use_video = False
-
-        asset = sg.safe_call(
-            MediaEngine.generate_animated_scene,
-            f"Scene {i + 1} Animation",
+        asset = MediaEngine.generate_animated_scene(
             scene_obj,
-            expect_json=False,
-            scene_obj=scene_obj,
             idx=i + 1,
-            sg=sg,
-            use_ai_video=use_video,
-            require_ai_video=args.profile == "full-video",
         )
         assets.append(asset)
 
-    # 7. Optional 3D Export
-    if args.export_3d and scenes:
-        first_prompt = scenes[0].get("image_prompt", str(scenes[0])) if isinstance(scenes[0], dict) else str(scenes[0])
-        sg.poll.generate_3d_asset(
-            f"photorealistic 3D CGI explorer with consistent backpack and costume, {first_prompt}",
-            "character.glb",
-            sg.prefs["3d"],
-        )
-
-    # 8. Assemble Exact 1-Minute 1080x1920 Moving Short
+    # 6. Assemble Exact 1-Minute 1080x1920 Moving Short
     if assets:
-        Assembler.render(audio_file, assets, music_path=music_file, output_path="final_hindi_short.mp4")
+        Assembler.render(
+            audio_file,
+            assets,
+            output_path="final_hindi_short.mp4",
+            subtitle_path="subs_hi.srt",
+        )
 
 
 if __name__ == "__main__":
