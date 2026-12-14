@@ -127,6 +127,39 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "invalid polling URL"):
             engine.FluxApiHub._validate_bfl_url("https://attacker.example/poll")
 
+    def test_flux_reports_redacted_provider_validation_details(self):
+        response = engine.requests.Response()
+        response.status_code = 422
+        response._content = b'{"detail":"invalid dimensions","key":"flux-secret"}'
+        hub = engine.FluxApiHub("flux-secret")
+
+        with patch("engine.requests.post", return_value=response):
+            with self.assertRaisesRegex(
+                engine.requests.HTTPError,
+                "invalid dimensions",
+            ) as error:
+                hub.generate_image("cinematic scene", "scene.jpg")
+
+        self.assertNotIn("flux-secret", str(error.exception))
+        self.assertIn("[REDACTED]", str(error.exception))
+
+    def test_safe_call_does_not_retry_permanent_provider_client_errors(self):
+        response = engine.requests.Response()
+        response.status_code = 422
+        failure = engine.requests.HTTPError("invalid input", response=response)
+        func = Mock(side_effect=failure)
+
+        with self.assertRaisesRegex(engine.requests.HTTPError, "invalid input"):
+            engine.APISafeguardManager.safe_call(
+                SimpleNamespace(),
+                func,
+                "provider call",
+                {},
+                retries=3,
+            )
+
+        func.assert_called_once()
+
     def test_wan_direct_api_submits_image_and_saves_valid_motion(self):
         class FakeVideoClip:
             duration = 5

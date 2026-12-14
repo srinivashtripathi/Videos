@@ -409,7 +409,15 @@ class FluxApiHub:
             json={"prompt": prompt, "width": 1024, "height": 1792},
             timeout=(15, 90),
         )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as error:
+            detail = getattr(response, "text", "")[:500]
+            detail = detail.replace(self.api_key, "[REDACTED]")
+            raise requests.HTTPError(
+                f"FLUX image request returned HTTP {response.status_code}: {detail}",
+                response=response,
+            ) from error
         submission = response.json()
         polling_url = self._validate_bfl_url(submission.get("polling_url", ""))
         request_id = submission.get("id")
@@ -1106,6 +1114,10 @@ class APISafeguardManager:
                 return func(**kwargs)
             except Exception as e:
                 print(f"[Warning] {step_name} failed (Attempt {attempt + 1}/{retries}): {e}")
+                response = getattr(e, "response", None)
+                status_code = getattr(response, "status_code", None)
+                if status_code is not None and 400 <= status_code < 500:
+                    raise
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)
                     kwargs["context"] = self.healer.fix_error(
