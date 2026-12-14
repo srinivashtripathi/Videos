@@ -9,11 +9,6 @@ on:
         description: 'Optional custom topic (blank = Autopilot crawler)'
         required: false
         default: ''
-      smoke_test_only:
-        description: 'Build and render the Sculta stack without generating or uploading a story'
-        required: false
-        type: boolean
-        default: false
 jobs:
   generate-and-upload:
     runs-on: ubuntu-latest
@@ -23,40 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
-        with:
-          repository: wrong-nebula/sculta
-          ref: ad920b892b0e4db71b7876c4367418a1d02ffeca
-          path: .3d-stack/sculta
-
-      - uses: actions/checkout@v4
-        with:
-          repository: wrong-nebula/hullyeah
-          ref: da43dee73d5c20b9f2c15b2b71158d02223973be
-          path: .3d-stack/hullyeah
-
-      - uses: actions/checkout@v4
-        with:
-          repository: wrong-nebula/bonedry
-          ref: be28c17cebe86d4c6d7d508c2ac3c9a39c2efabc
-          path: .3d-stack/bonedry
-
-      - uses: actions/checkout@v4
-        with:
-          repository: wrong-nebula/jolteon
-          ref: 211fdc43be42782a6597f5432a77b14f6e5b5b29
-          path: .3d-stack/jolteon
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            .3d-stack/sculta -> target
-            .3d-stack/hullyeah -> target
-            .3d-stack/bonedry -> target
-            .3d-stack/jolteon -> target
-
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -65,36 +26,21 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg \
+          sudo apt-get install -y ffmpeg imagemagick libegl1 libegl-mesa0 libgl1-mesa-dri \
             libcairo2-dev libpango1.0-dev \
             pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
-            dvisvgm fonts-noto-core
+            dvisvgm fonts-noto-core blender
 
       - name: Install Python Packages
         run: pip install -r requirements.txt
 
-      - name: Build pinned Sculta animation and rendering engines
-        run: |
-          set -euo pipefail
-          cargo build --manifest-path .3d-stack/sculta/Cargo.toml --release --bin sculta-mcp
-          cargo build --manifest-path .3d-stack/hullyeah/Cargo.toml --release --bin hullyeah-mcp
-          cargo build --manifest-path .3d-stack/bonedry/Cargo.toml --release --no-default-features --bin bonedry
-          cargo build --manifest-path .3d-stack/jolteon/Cargo.toml --release --bin jolteon-mcp
-
-      - name: Run renderer tests
-        run: python -m unittest discover -s tests -v
-
-      - name: Verify the Sculta physics-rendering stack
-        env:
-          STACK_REPOS: ${{ github.workspace }}/.3d-stack
-        run: python sculta_renderer.py --self-test --output sculta-smoke-test.mp4
-
       - name: Generate video
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.smoke_test_only != true }}
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
-          STACK_REPOS: ${{ github.workspace }}/.3d-stack
+          BLENDER_RENDER_ENGINE: EEVEE
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           if [ -n "$CUSTOM_PROMPT" ]; then
@@ -104,7 +50,6 @@ jobs:
           fi
 
       - name: Upload video to YouTube (public)
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.smoke_test_only != true }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -117,12 +62,4 @@ jobs:
         with:
           name: story-tellers-short
           path: final_hindi_short.mp4
-          if-no-files-found: ignore
-
-      - name: Save Sculta smoke-test video
-        uses: actions/upload-artifact@v4
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.smoke_test_only == true }}
-        with:
-          name: sculta-engine-smoke-test
-          path: sculta-smoke-test.mp4
           if-no-files-found: ignore
