@@ -456,7 +456,7 @@ def render_sculta_scene(
                 jolteon.call("tx", action="reset")
                 setup = (
                     'import("animated.glb",as="stack-visual")\n'
-                    'camera(fov=36) | frame(fill=0.60)\n'
+                    'camera(fov=36) | frame(fill=0.65)\n'
                     f'{helpers["lights"]}'
                 )
                 jolteon.call("eval", code=setup, strict=True)
@@ -469,7 +469,7 @@ def render_sculta_scene(
                         32 * frame / max(1, len(times) - 1)
                     )
                     source = (
-                        f'camera(fov=36) | frame(fill=0.60,az={camera_azimuth:.3f},el=25)\n'
+                        f'camera(fov=36) | frame(fill=0.65,az={camera_azimuth:.3f},el=25)\n'
                         + helpers["pose_code"](tracks, children, frame)
                         + f'\nrender(engine="fast",res={RENDER_SIZE},tone="agx")'
                     )
@@ -539,7 +539,7 @@ def render_sculta_scene(
 
 def _self_test(output_path: str):
     geometry = (
-        'stage = box(3,3,0.12,z0=-0.12) | mat("stage",color=(0.12,0.18,0.30),roughness=0.9)\n'
+        'stage = box(1.2,1.2,0.12,z0=-0.12) | mat("stage",color=(0.12,0.18,0.30),roughness=0.9)\n'
         'prop = box(0.55,0.55,0.55,at=(0,0,0.30)) | mat("clay",color=(0.82,0.36,0.18),roughness=0.88)'
     )
     motion = (
