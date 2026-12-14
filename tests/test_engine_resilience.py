@@ -328,11 +328,11 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             {"IN", "US", "GB", "CA", "AU", "JP", "DE", "BR", "MX"},
         )
 
-    def test_story_prompts_request_original_anime_style(self):
+    def test_story_prompts_request_original_claymation_style(self):
         prompt_texts = []
         output = {
             "script": "एक दिलचस्प कहानी।",
-            "scenes": [{"image_prompt": "anime-inspired", "motion_prompt": "dynamic action"}],
+            "scenes": [{"image_prompt": "claymation", "motion_prompt": "stop motion action"}],
             "youtube_title": "दिलचस्प कहानी #Shorts",
             "youtube_description": "एक दिलचस्प कहानी #Shorts",
             "youtube_tags": ["विज्ञान"],
@@ -357,7 +357,8 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             intelligence.draft_hindi_viral("एक मज़ेदार अंतरिक्ष कहानी")
             intelligence.enrich_cinematics(output)
 
-        self.assertTrue(all("anime-inspired" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("claymation" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("fingerprints" in prompt.lower() for prompt in prompt_texts))
         self.assertTrue(all("do not imitate" in prompt.lower() for prompt in prompt_texts))
 
     def test_tts_rate_calibration_targets_duration_and_enforces_safe_bounds(self):

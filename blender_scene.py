@@ -27,7 +27,7 @@ def arguments():
     return parser.parse_args(values)
 
 
-def material(name, color, roughness=0.46, metallic=0.0, textured=False):
+def material(name, color, roughness=0.84, metallic=0.0, textured=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = color
     mat.use_nodes = True
@@ -37,22 +37,24 @@ def material(name, color, roughness=0.46, metallic=0.0, textured=False):
     shader = nodes.new("ShaderNodeBsdfPrincipled")
     shader.inputs["Roughness"].default_value = roughness
     shader.inputs["Metallic"].default_value = metallic
+    if "Specular IOR Level" in shader.inputs:
+        shader.inputs["Specular IOR Level"].default_value = 0.22
     output = nodes.new("ShaderNodeOutputMaterial")
     links.new(shader.outputs["BSDF"], output.inputs["Surface"])
     if textured:
         noise = nodes.new("ShaderNodeTexNoise")
-        noise.inputs["Scale"].default_value = 3.2
-        noise.inputs["Detail"].default_value = 4.0
+        noise.inputs["Scale"].default_value = 16.0
+        noise.inputs["Detail"].default_value = 2.0
         noise.inputs["Roughness"].default_value = 0.72
         ramp = nodes.new("ShaderNodeValToRGB")
         rgb = color[:3]
         ramp.color_ramp.elements[0].position = 0.22
-        ramp.color_ramp.elements[0].color = tuple(channel * 0.62 for channel in rgb) + (1.0,)
+        ramp.color_ramp.elements[0].color = tuple(channel * 0.82 for channel in rgb) + (1.0,)
         ramp.color_ramp.elements[1].position = 0.78
-        ramp.color_ramp.elements[1].color = tuple(min(1.0, channel * 1.12) for channel in rgb) + (1.0,)
+        ramp.color_ramp.elements[1].color = tuple(min(1.0, channel * 1.05) for channel in rgb) + (1.0,)
         bump = nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = 0.12
-        bump.inputs["Distance"].default_value = 0.065
+        bump.inputs["Strength"].default_value = 0.2
+        bump.inputs["Distance"].default_value = 0.035
         links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
         links.new(ramp.outputs["Color"], shader.inputs["Base Color"])
         links.new(noise.outputs["Fac"], bump.inputs["Height"])
@@ -117,61 +119,63 @@ def add_cube(name, location, scale, mat, bevel=0.15):
 
 
 def animate_rotation(obj, end_frame, axis=2, turns=1):
-    obj.rotation_euler[axis] = 0
-    obj.keyframe_insert(data_path="rotation_euler", frame=1)
-    obj.rotation_euler[axis] = math.tau * turns
-    obj.keyframe_insert(data_path="rotation_euler", frame=end_frame)
+    initial_rotation = obj.rotation_euler.copy()
+    initial_angle = initial_rotation[axis]
+    for frame in stop_motion_frames(end_frame):
+        rotation = initial_rotation.copy()
+        progress = (frame - 1) / max(1, end_frame - 1)
+        rotation[axis] = initial_angle + math.tau * turns * progress
+        obj.rotation_euler = rotation
+        obj.keyframe_insert(data_path="rotation_euler", frame=frame)
+    set_constant_interpolation(obj)
+
+
+def stop_motion_frames(end_frame):
+    frames = list(range(1, end_frame + 1, 2))
+    if frames[-1] != end_frame:
+        frames.append(end_frame)
+    return frames
+
+
+def set_constant_interpolation(obj):
     if obj.animation_data and obj.animation_data.action:
         for curve in getattr(obj.animation_data.action, "fcurves", ()):
             for point in curve.keyframe_points:
-                point.interpolation = "LINEAR"
+                point.interpolation = "CONSTANT"
 
 
 def animate_orbit(obj, end_frame, radius, height, phase):
-    for frame, angle in (
-        (1, phase),
-        (end_frame // 2, phase + math.pi),
-        (end_frame, phase + math.tau),
-    ):
+    for frame in stop_motion_frames(end_frame):
+        angle = phase + math.tau * (frame - 1) / max(1, end_frame - 1)
         obj.location = (
             radius * math.cos(angle),
             radius * math.sin(angle),
             height + 0.45 * math.sin(angle * 2),
         )
         obj.keyframe_insert(data_path="location", frame=frame)
-    if obj.animation_data and obj.animation_data.action:
-        for curve in getattr(obj.animation_data.action, "fcurves", ()):
-            for point in curve.keyframe_points:
-                point.interpolation = "LINEAR"
+    set_constant_interpolation(obj)
 
 
 def animate_orbit_xz(obj, end_frame, radius, center_z, phase, center_x=0):
-    for frame, angle in (
-        (1, phase),
-        (end_frame // 2, phase + math.pi),
-        (end_frame, phase + math.tau),
-    ):
+    for frame in stop_motion_frames(end_frame):
+        angle = phase + math.tau * (frame - 1) / max(1, end_frame - 1)
         obj.location = (
             center_x + radius * math.cos(angle),
             0,
             center_z + radius * math.sin(angle),
         )
         obj.keyframe_insert(data_path="location", frame=frame)
-    if obj.animation_data and obj.animation_data.action:
-        for curve in getattr(obj.animation_data.action, "fcurves", ()):
-            for point in curve.keyframe_points:
-                point.interpolation = "LINEAR"
+    set_constant_interpolation(obj)
 
 
 def animate_location(obj, end_frame, start, finish):
-    obj.location = start
-    obj.keyframe_insert(data_path="location", frame=1)
-    obj.location = finish
-    obj.keyframe_insert(data_path="location", frame=end_frame)
-    if obj.animation_data and obj.animation_data.action:
-        for curve in getattr(obj.animation_data.action, "fcurves", ()):
-            for point in curve.keyframe_points:
-                point.interpolation = "BEZIER"
+    start = Vector(start)
+    finish = Vector(finish)
+    for frame in stop_motion_frames(end_frame):
+        progress = (frame - 1) / max(1, end_frame - 1)
+        obj.location = start.lerp(finish, progress)
+        obj.keyframe_insert(data_path="location", frame=frame)
+    set_constant_interpolation(obj)
 
 
 def add_polyline(name, points, mat, thickness=0.025):
@@ -505,10 +509,7 @@ def create_scene(scene_data, output_path, duration):
     world_links.new(world_surface, world_output.inputs["Surface"])
     world.color = (0.018, 0.025, 0.075)
 
-    mats = [
-        material(name, color, roughness=0.52, metallic=0.08, textured=True)
-        for name, color in PALETTE.items()
-    ]
+    mats = [material(name, color, textured=True) for name, color in PALETTE.items()]
     primary = build_subject(kind, mats, end_frame, shot)
     add_area_light("Warm cinematic key", (-7, -10, 8), (0, 0, 0), (1.0, 0.78, 0.57), 1500, 7)
     add_area_light("Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8)
@@ -547,15 +548,16 @@ def create_scene(scene_data, output_path, duration):
     camera.data.dof.focus_object = primary
     camera.data.dof.aperture_fstop = 5.6
     scene.camera = camera
-    camera.keyframe_insert(data_path="location", frame=1)
-    camera.location.x = camera_x + 0.45 * math.cos(scene_index * 0.9)
-    camera.location.y = -17.8 - (shot % 2) * 0.35
-    camera.location.z = camera_z + 0.18
-    camera.keyframe_insert(data_path="location", frame=end_frame)
-    if camera.animation_data and camera.animation_data.action:
-        for curve in getattr(camera.animation_data.action, "fcurves", ()):
-            for point in curve.keyframe_points:
-                point.interpolation = "BEZIER"
+    animate_location(
+        camera,
+        end_frame,
+        (camera_x, -19, camera_z),
+        (
+            camera_x + 0.45 * math.cos(scene_index * 0.9),
+            -17.8 - (shot % 2) * 0.35,
+            camera_z + 0.18,
+        ),
+    )
 
     scene.render.use_file_extension = True
     scene.frame_set(1)

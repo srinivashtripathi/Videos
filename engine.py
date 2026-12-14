@@ -33,6 +33,15 @@ import moviepy.audio.fx.all as afx
 
 CLAUDE_JSON_MAX_TOKENS = 8192
 CLAUDE_SELECTOR_MAX_TOKENS = 1024
+CLAYMATION_STYLE = (
+    "Original handcrafted stop-motion claymation, like a lovingly sculpted miniature set: "
+    "visible soft modeling-clay fingerprints and gentle surface irregularities, matte colored "
+    "clay, rounded hand-built props, expressive sculpted faces when the story calls for a character, "
+    "warm tactile studio lighting, shallow miniature-set depth of field, and a carefully composed "
+    "vertical 9:16 diorama. Use original designs only; do not imitate any named artist, studio, "
+    "franchise, or existing character. Avoid generic glossy CGI, smooth plastic, flat sketches, "
+    "and text in the image."
+)
 
 
 load_dotenv()
@@ -1013,7 +1022,9 @@ class ClaudeHealer:
             f"{action} the script while preserving its immediate hook, one central question, 5-7-second reveal rhythm, "
             f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
             f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
-            f"'image_prompt' and 'motion_prompt') and preserve 'youtube_title', 'youtube_description', "
+            f"'image_prompt' and 'motion_prompt'). Keep all scene prompts in this consistent style: "
+            f"{CLAYMATION_STYLE} Animate as tactile, frame-by-frame stop motion with readable poses and "
+            f"purposeful camera movement, not smooth generic CGI. Preserve 'youtube_title', 'youtube_description', "
             f"and 'youtube_tags'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
@@ -1029,7 +1040,7 @@ class ClaudeHealer:
         format_rule = (
             f"Return ONLY valid raw JSON with keys: 'script' (165-185 words natural Hindi in Devanagari, "
             f"no emojis or markdown), 'scenes' (array of {target_scenes} objects, each with 'image_prompt' and "
-            f"'motion_prompt' in English), "
+            f"'motion_prompt' in English, using this visual style: {CLAYMATION_STYLE}), "
             f"'youtube_title' (catchy Hindi/Hinglish title under 85 chars + #Shorts), "
             f"'youtube_description' (2-line Hindi hook + 5 hashtags), and 'youtube_tags' (array of 10 strings)."
             if expect_json
@@ -1566,8 +1577,8 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Original anime-inspired cinematic 3D illustration, cel-shaded materials, bold clean ink-like contours, expressive faces and silhouettes, dynamic manga-inspired framing, vibrant color design, atmospheric depth, vertical 9:16. Keep the visual language consistent across scenes and use a distinct, readable composition for each beat. Do not imitate a named studio, artist, franchise, or existing character. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale and strong foreground/background contrast; no establishing shot or title card.
-- "motion_prompt": Depict the exact story beat as expressive, continuous anime-inspired 3D action with readable poses, purposeful anticipation and follow-through, believable weight and environmental response. Move characters and surroundings (for example hair, clothing, dust, water, foliage, or machinery when present) and specify one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, or morphing.
+- "image_prompt": {CLAYMATION_STYLE} Depict the exact story beat with a strong focal subject, readable foreground and background, and a distinct composition. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale; no establishing shot or title card.
+- "motion_prompt": Animate the exact story beat as tactile stop-motion claymation, using deliberate frame-by-frame poses, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
 - "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
@@ -1592,7 +1603,7 @@ Return ONLY raw JSON with keys:
         n_scenes = self.sg.target_scenes
         print("[Tier 2] Claude refining the Hindi hook and 3D scene prompts...")
         system_prompt = (
-            "You are a suspense-story editor and anime-inspired animation director polishing a Hindi YouTube Short drafted by Claude. "
+            "You are a suspense-story editor and stop-motion claymation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
             "start on the most intriguing supported detail, and build around one easy-to-follow viewer question. "
             "Plant clues before reveals and deliver a new clue or mini-payoff every 5-7 seconds; each reveal must be "
@@ -1606,12 +1617,12 @@ Return ONLY raw JSON with keys:
             "text, input, or custom LaTeX commands. Omit math_formula where it does not help explain the scene. "
             "Make scene 1 a scroll-stopping vertical opening frame that visualizes the spoken hook immediately, with a clear "
             "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
-            "Make every English image_prompt an original anime-inspired cinematic 3D illustration with cel-shaded materials, "
-            "bold clean ink-like contours, expressive faces and silhouettes, dynamic framing, vibrant colors, and "
-            "consistent character appearance. Do not imitate any named studio, artist, franchise, or existing character. "
-            "Make every motion_prompt expressive anime-inspired 3D action with readable poses, anticipation, follow-through, "
-            "believable weight, moving surroundings, and one purposeful camera move. Use gentle visual comedy only where "
-            "it fits the facts. Avoid frozen subjects, slideshow motion, morphing, text, captions, and logos. "
+            f"Make every English image_prompt use this consistent original visual style: {CLAYMATION_STYLE} "
+            "Keep each beat concrete, with a strong focal subject and distinct, readable composition. "
+            "Make every motion_prompt tactile, frame-by-frame stop-motion claymation with deliberate poses, "
+            "small anticipation and follow-through, moving handmade surroundings, and one purposeful camera move. "
+            "Use gentle visual comedy only where it fits the facts. Avoid frozen subjects, slideshow motion, "
+            "morphing, generic glossy CGI, text, captions, and logos. "
             "Sharpen the specific, accurate curiosity-gap youtube_title (under 85 characters + #Shorts), concise Hindi "
             "description, and topic-relevant tags; avoid generic or unrelated hashtags. "
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
@@ -1966,7 +1977,7 @@ async def main():
         print(json.dumps(
             {
                 "script_generation": f"Claude ({sg.claude_model})",
-                "3d_animation": "Blender Workbench",
+                "3d_animation": "Blender EEVEE claymation",
                 "math_animation": "Manim + LaTeX",
             },
             indent=2,

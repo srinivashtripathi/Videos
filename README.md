@@ -2,7 +2,9 @@
 
 The GitHub Actions workflow runs every day at **08:00 and 20:00 UTC** (13:30 and 01:30 India Standard Time). It scans Google Trends across India, the US, UK, Canada, Australia, Japan, Germany, Brazil, and Mexico; international Google News RSS feeds; and Reddit communities spanning space, science, history, humor, technology, and human-interest stories. Claude ranks fresh candidates for accurate, broad-audience appeal, including funny space-exploration and historical stories when supported by the sources. Scheduled subject rotations are preferences rather than hard filters, so timely stories from other areas remain eligible.
 
-Claude Sonnet 5.5 creates the story and scene directions. Blender now renders with its real-time **EEVEE PBR** engine (not Workbench/viewport shading), using a verified CC0 Poly Haven studio HDRI for world lighting, procedural surface materials, three-point lights, depth of field, ray-traced reflections, and motion blur. If headless EEVEE fails, the renderer retries the scene with **Cycles CPU**; Cycles can also be selected directly with `BLENDER_RENDER_ENGINE=CYCLES`. The scheduled workflow uses EEVEE first to keep render time practical. Blender renders actual 3D geometry to image sequences, which FFmpeg encodes into video. Mathematical scenes use a fixed Manim + LaTeX renderer. Hindi narration captions are burned into the final video by FFmpeg/libass using Noto Sans Devanagari. Generated scene clips are validated for portrait dimensions and visible motion before assembly. The completed MP4 is retained as a workflow artifact.
+Claude Sonnet 5.5 is prompted to write claymation-style shots. Blender's **EEVEE PBR** renderer gives the existing procedural 3D props matte, subtly irregular clay-like surfaces, warm studio lighting, and deliberate 12-fps stop-motion movement in 24-fps output. It renders image sequences for FFmpeg encoding; if headless EEVEE fails, the renderer retries with **Cycles CPU**. Mathematical scenes use a fixed Manim + LaTeX renderer. Hindi narration captions are burned into the final video by FFmpeg/libass using Noto Sans Devanagari. Generated scene clips are validated for portrait dimensions and visible motion before assembly. The completed MP4 is retained as a workflow artifact.
+
+Important limitation: the renderer still maps prompts to a small set of procedural science/history shapes; it does not turn shot descriptions into bespoke characters, props, or sets. These changes add a consistent clay-like look and stepped movement, not the detail of a professionally modeled claymation or anime production. No external image/video-generation API or character-asset library is configured, so genuinely story-specific animated characters require adding such a source.
 
 The GitHub runner installs Mesa's software OpenGL/EGL libraries for headless EEVEE. The HDRI is fetched from Poly Haven at render time and checksum-verified; if that download is unavailable, the renderer logs a warning and continues with the local three-point lighting setup.
 
@@ -31,7 +33,7 @@ Install Blender, FFmpeg with its libass subtitle filter, Noto Sans Devanagari fo
 python engine.py --prompt "A surprising scientific fact"
 ```
 
-Formula scenes use a fixed Manim template and `MathTex`; model-provided LaTeX commands are allow-listed, and model-generated Python is never executed. Blender uses its Workbench renderer, so the video path does not require a GPU. If Blender is not on `PATH`, set `BLENDER_EXECUTABLE` to its executable path.
+Formula scenes use a fixed Manim template and `MathTex`; model-provided LaTeX commands are allow-listed, and model-generated Python is never executed. Blender uses EEVEE with Mesa software rendering on the GitHub Actions runner, so the video path does not require a GPU. If Blender is not on `PATH`, set `BLENDER_EXECUTABLE` to its executable path.
 
 ## YouTube OAuth setup
 
