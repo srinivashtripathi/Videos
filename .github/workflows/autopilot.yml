@@ -33,7 +33,9 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick
+          sudo apt-get install -y ffmpeg imagemagick libcairo2-dev libpango1.0-dev \
+            pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
+            dvisvgm fonts-noto-core
 
       - name: Install Python Packages
         run: pip install -r requirements.txt
@@ -42,7 +44,10 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
-          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_CHAT_BASE_URL: ${{ vars.NVIDIA_CHAT_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
+          NVIDIA_IMAGE_ENDPOINT: ${{ vars.NVIDIA_IMAGE_ENDPOINT || 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein' }}
+          NVIDIA_TEXT_MODELS: ${{ vars.NVIDIA_TEXT_MODELS || 'moonshotai/kimi-k2.6' }}
           COMFYUI_BASE_URL: ${{ secrets.COMFYUI_BASE_URL }}
           COMFYUI_API_KEY: ${{ secrets.COMFYUI_API_KEY }}
           COMFYUI_WORKFLOW_PATH: ${{ vars.COMFYUI_WORKFLOW_PATH || 'comfyui_ltx_api_workflow.json' }}

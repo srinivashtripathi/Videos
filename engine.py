@@ -34,11 +34,12 @@ CLAUDE_SELECTOR_MAX_TOKENS = 1024
 
 load_dotenv()
 
-POLLINATIONS_BASE = "https://gen.pollinations.ai"
+NVIDIA_CHAT_BASE = "https://integrate.api.nvidia.com/v1"
+NVIDIA_IMAGE_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein"
 CANVAS_SIZE = (1080, 1920)
 USED_TOPICS_FILE = "used_topics.json"
 META_OUTPUT_FILE = "video_meta.json"
-FAL_VIDEO_ENDPOINT = "fal-ai/wan/v2.2-a14b/image-to-video"
+FAL_VIDEO_ENDPOINT = "alibaba/wan-3.0/image-to-video"
 COMFY_PROMPT_TOKEN = "{{PROMPT}}"
 COMFY_IMAGE_TOKEN = "{{IMAGE}}"
 
@@ -135,284 +136,106 @@ def parse_env_list(var_name: str, default: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
-class PollinationsHub:
-    """Unified Pollinations client with live model discovery, I2V motion, and failover."""
+class NvidiaBuildHub:
+    """NVIDIA Build clients for Kimi chat completions and FLUX.3 image generation."""
 
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-        self.headers = {"Authorization": f"Bearer {api_key}"}
-        self.catalog = self._discover_all_models()
-        self.video_generation_unavailable = False
-
-    def _extract_model_ids(self, payload) -> list[str]:
-        items = payload.get("data", []) if isinstance(payload, dict) else payload
-        if not isinstance(items, list):
-            return []
-        ids = []
-        for entry in items:
-            if isinstance(entry, str):
-                ids.append(entry)
-            elif isinstance(entry, dict):
-                mid = entry.get("id") or entry.get("name")
-                if mid:
-                    ids.append(mid)
-                aliases = entry.get("aliases") or []
-                if isinstance(aliases, list):
-                    ids.extend(a for a in aliases if isinstance(a, str))
-        return list(dict.fromkeys(ids))
-
-    def _fetch_catalog_endpoint(self, path: str) -> list[str]:
-        try:
-            r = requests.get(f"{POLLINATIONS_BASE}{path}", timeout=15)
-            r.raise_for_status()
-            return self._extract_model_ids(r.json())
-        except Exception as e:
-            print(f"[Pollinations] Could not fetch {path}: {e}")
-            return []
-
-    def _discover_all_models(self) -> dict[str, list[str]]:
-        print("[Pollinations] Discovering live model catalogs...")
-        all_v1 = self._fetch_catalog_endpoint("/v1/models")
-        text_models = self._fetch_catalog_endpoint("/text/models")
-        image_models = self._fetch_catalog_endpoint("/image/models")
-        video_models = self._fetch_catalog_endpoint("/video/models")
-        audio_models = self._fetch_catalog_endpoint("/audio/models")
-        models_3d = self._fetch_catalog_endpoint("/3d/models")
-
-        embed_models = [m for m in all_v1 if "embed" in m.lower()]
-        music_models = [
-            m
-            for m in audio_models
-            if any(k in m.lower() for k in ("music", "suno", "lyria", "elevenmusic"))
-        ]
-        return {
-            "text": text_models or all_v1,
-            "image": image_models,
-            "video": video_models,
-            "music": music_models,
-            "embeddings": embed_models,
-            "3d": models_3d,
+    def __init__(
+        self,
+        api_key: str,
+        text_models: list[str],
+        image_endpoint: str,
+        chat_base_url: str = NVIDIA_CHAT_BASE,
+    ):
+        self.api_key = api_key.strip()
+        self.text_models = text_models
+        self.image_endpoint = image_endpoint
+        self.chat_base_url = chat_base_url
+        self.headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
         }
 
-    def check_balance(self):
-        try:
-            r = requests.get(f"{POLLINATIONS_BASE}/account/balance", headers=self.headers, timeout=10)
-            if r.ok:
-                print(f"[Pollinations] Account Balance: {r.json()}")
-        except Exception:
-            pass
-
-    def build_chain(self, category: str, preferred: list[str], max_models: int = 5) -> list[str]:
-        live = self.catalog.get(category, [])
-        if live:
-            verified_pref = [m for m in preferred if m in live]
-            unverified_pref = [m for m in preferred if m not in live]
-            chain = list(dict.fromkeys(verified_pref + live + unverified_pref))
-        else:
-            chain = list(dict.fromkeys(preferred))
-        return chain[:max_models]
-
-    def embed_texts(self, texts: list[str], preferred: list[str]) -> list[list[float]] | None:
-        for model in self.build_chain("embeddings", preferred, max_models=3):
-            try:
-                r = requests.post(
-                    f"{POLLINATIONS_BASE}/v1/embeddings",
-                    headers={**self.headers, "Content-Type": "application/json"},
-                    json={"model": model, "input": texts},
-                    timeout=30,
-                )
-                r.raise_for_status()
-                data = r.json().get("data", [])
-                if len(data) == len(texts):
-                    print(f"[Pollinations Embeddings] Ranked via {model}")
-                    return [item["embedding"] for item in data]
-            except Exception as e:
-                print(f"[Pollinations Embeddings] {model} skipped: {e}")
-        return None
-
     def chat_json(self, system_prompt: str, user_payload: str, preferred: list[str]) -> dict:
-        last_err = None
-        for model in self.build_chain("text", preferred, max_models=5):
+        last_error = None
+        for model in dict.fromkeys(preferred or self.text_models):
             try:
-                print(f"[Pollinations Text] Trying model: {model}")
-                r = requests.post(
-                    f"{POLLINATIONS_BASE}/v1/chat/completions",
-                    headers={**self.headers, "Content-Type": "application/json"},
+                print(f"[NVIDIA Build Text] Trying {model}...")
+                response = requests.post(
+                    f"{self.chat_base_url}/chat/completions",
+                    headers=self.headers,
                     json={
                         "model": model,
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_payload},
                         ],
+                        "max_tokens": 4096,
+                        "temperature": 0.3,
+                        "stream": False,
                     },
-                    timeout=90,
+                    timeout=120,
                 )
-                r.raise_for_status()
-                return clean_json_response(r.json()["choices"][0]["message"]["content"])
-            except Exception as e:
-                print(f"[Pollinations Text] {model} failed: {e}")
-                last_err = e
-        raise RuntimeError(f"All Pollinations text models failed: {last_err}")
+                response.raise_for_status()
+                content = response.json()["choices"][0]["message"]["content"]
+                if isinstance(content, list):
+                    content = "\n".join(
+                        item["text"]
+                        for item in content
+                        if isinstance(item, dict) and isinstance(item.get("text"), str)
+                    )
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("NVIDIA chat response did not contain text.")
+                return clean_json_response(content)
+            except Exception as error:
+                print(f"[NVIDIA Build Text] {model} failed: {error}")
+                last_error = error
+        raise RuntimeError(f"All configured NVIDIA chat models failed: {last_error}")
 
-    def generate_image(self, prompt: str, out_path: str, preferred: list[str]) -> str:
-        last_err = None
-        encoded = urllib.parse.quote(prompt)
-        for model in self.build_chain("image", preferred, max_models=5):
-            try:
-                print(f"[Pollinations Image] Generating keyframe with {model}...")
-                url = (
-                    f"{POLLINATIONS_BASE}/image/{encoded}"
-                    f"?model={urllib.parse.quote(model)}&width=1080&height=1920&nologo=true"
-                )
-                r = requests.get(url, headers=self.headers, timeout=90)
-                r.raise_for_status()
-                if len(r.content) < 5000 or r.headers.get("Content-Type", "").lower().startswith("text/"):
-                    raise ValueError("Image response was empty or not an image.")
-                with Image.open(BytesIO(r.content)) as source_image:
-                    image = source_image.convert("RGB")
-                try:
-                    if image.width < 256 or image.height < 256:
-                        raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
-                    temp_path = f"{out_path}.part"
-                    try:
-                        image.save(temp_path, format="JPEG", quality=94, optimize=True)
-                        os.replace(temp_path, out_path)
-                    finally:
-                        if os.path.exists(temp_path):
-                            os.remove(temp_path)
-                finally:
-                    image.close()
-                return out_path
-            except Exception as e:
-                print(f"[Pollinations Image] {model} failed: {e}")
-                last_err = e
-        raise RuntimeError(f"All Pollinations image models failed: {last_err}")
+    def generate_image(self, prompt: str, out_path: str) -> str:
+        print("[NVIDIA Build Image] Generating vertical keyframe with FLUX.3...")
+        response = requests.post(
+            self.image_endpoint,
+            headers=self.headers,
+            json={
+                "prompt": prompt,
+                "width": 768,
+                "height": 1344,
+                "steps": 50,
+                "seed": 0,
+            },
+            timeout=180,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        artifacts = payload.get("artifacts", [])
+        artifact = artifacts[0] if artifacts and isinstance(artifacts[0], dict) else None
+        if artifact and artifact.get("finishReason") != "SUCCESS":
+            raise RuntimeError(
+                f"NVIDIA FLUX.3 image generation ended with {artifact.get('finishReason')!r}."
+            )
+        encoded_image = artifact.get("base64") if artifact else None
+        if not encoded_image:
+            raise ValueError("NVIDIA FLUX.3 response did not contain an image artifact.")
+        if encoded_image.startswith("data:"):
+            encoded_image = encoded_image.split(",", 1)[-1]
+        image_bytes = base64.b64decode(encoded_image, validate=True)
+        if len(image_bytes) < 5000:
+            raise ValueError("NVIDIA FLUX.3 image response was empty or too small.")
 
-    def upload_media(self, file_path: str) -> str | None:
-        """Uploads a keyframe image to Pollinations media storage so video models can animate it (I2V)."""
+        with Image.open(BytesIO(image_bytes)) as source_image:
+            image = source_image.convert("RGB")
+        temp_path = f"{out_path}.part"
         try:
-            with open(file_path, "rb") as f:
-                r = requests.post(
-                    f"{POLLINATIONS_BASE}/upload",
-                    headers=self.headers,
-                    files={"file": (os.path.basename(file_path), f, "image/jpeg")},
-                    timeout=30,
-                )
-            r.raise_for_status()
-            data = r.json()
-            url = data.get("url")
-            if not url and data.get("id"):
-                url = f"{POLLINATIONS_BASE}/{data['id']}"
-            if url:
-                print("[Pollinations Upload] Keyframe uploaded for I2V animation.")
-            return url
-        except Exception as e:
-            print(f"[Pollinations Upload] I2V upload skipped ({e}); will use Text-to-Video.")
-            return None
-
-    def generate_video(
-        self,
-        motion_prompt: str,
-        out_path: str,
-        preferred: list[str],
-        duration: int = 5,
-        reference_image_url: str | None = None,
-    ) -> str | None:
-        if getattr(self, "video_generation_unavailable", False):
-            return None
-
-        encoded = urllib.parse.quote(motion_prompt)
-        models = self.build_chain("video", preferred, max_models=5)
-
-        for model in models:
-            attempts = [True, False] if reference_image_url else [False]
-            for use_ref in attempts:
-                root, extension = os.path.splitext(out_path)
-                temp_path = f"{root}.part{extension or '.mp4'}"
-                clip = None
-                try:
-                    mode_tag = "I2V" if use_ref else "T2V"
-                    print(f"[Pollinations Video/{mode_tag}] Animating {duration}s clip with {model}...")
-                    params = [
-                        f"model={urllib.parse.quote(model)}",
-                        f"duration={duration}",
-                        "aspectRatio=9:16",
-                    ]
-                    if use_ref and reference_image_url:
-                        params.append(f"image[0]={urllib.parse.quote(reference_image_url, safe='')}")
-                    url = f"{POLLINATIONS_BASE}/video/{encoded}?{'&'.join(params)}"
-                    r = requests.get(url, headers=self.headers, timeout=210)
-                    r.raise_for_status()
-                    ctype = r.headers.get("Content-Type", "").lower()
-                    if (
-                        "json" in ctype
-                        or "text" in ctype
-                        or len(r.content) < 25000
-                    ):
-                        raise ValueError(f"Non-video response ({ctype}, {len(r.content)} bytes)")
-                    with open(temp_path, "wb") as f:
-                        f.write(r.content)
-                    clip = VideoFileClip(temp_path)
-                    validate_video_clip(clip)
-                    clip.close()
-                    clip = None
-                    os.replace(temp_path, out_path)
-                    print(f"[Pollinations Video/{mode_tag}] Success: {out_path}")
-                    return out_path
-                except requests.HTTPError as e:
-                    if getattr(e.response, "status_code", None) == 402:
-                        self.video_generation_unavailable = True
-                        print(
-                            "[Pollinations Video] Provider returned HTTP 402; "
-                            "skipping further video-model attempts for this run."
-                        )
-                        return None
-                    print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
-                except Exception as e:
-                    print(f"[Pollinations Video/{mode_tag}] {model} failed: {e}")
-                finally:
-                    if clip is not None:
-                        try:
-                            clip.close()
-                        except Exception as e:
-                            print(f"[Pollinations Video] Could not close failed clip: {e}")
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-        return None
-
-    def generate_music(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
-        encoded = urllib.parse.quote(prompt)
-        for model in self.build_chain("music", preferred, max_models=3):
-            try:
-                print(f"[Pollinations Music] Composing background score via {model}...")
-                url = f"{POLLINATIONS_BASE}/audio/{encoded}?model={urllib.parse.quote(model)}"
-                r = requests.get(url, headers=self.headers, timeout=120)
-                r.raise_for_status()
-                if len(r.content) < 5000:
-                    raise ValueError("Music payload too small.")
-                with open(out_path, "wb") as f:
-                    f.write(r.content)
-                return out_path
-            except Exception as e:
-                print(f"[Pollinations Music] {model} failed: {e}")
-        return None
-
-    def generate_3d_asset(self, prompt: str, out_path: str, preferred: list[str]) -> str | None:
-        encoded = urllib.parse.quote(prompt)
-        for model in self.build_chain("3d", preferred, max_models=2):
-            try:
-                print(f"[Pollinations 3D] Generating GLB via {model}...")
-                url = f"{POLLINATIONS_BASE}/3d/{encoded}?model={urllib.parse.quote(model)}&resolution=low"
-                r = requests.get(url, headers=self.headers, timeout=180)
-                r.raise_for_status()
-                if len(r.content) < 5000:
-                    raise ValueError("3D payload too small.")
-                with open(out_path, "wb") as f:
-                    f.write(r.content)
-                return out_path
-            except Exception as e:
-                print(f"[Pollinations 3D] {model} failed: {e}")
-        return None
+            if image.width < 256 or image.height < 256:
+                raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
+            image.save(temp_path, format="JPEG", quality=94, optimize=True)
+            os.replace(temp_path, out_path)
+        finally:
+            image.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        return out_path
 
 
 class ComfyUIVideoHub:
@@ -621,7 +444,7 @@ class ComfyUIVideoHub:
 
 
 class FalVideoHub:
-    """Hosted Wan2.2 image-to-video generation for runners without a local GPU."""
+    """Hosted Wan 3.0 image-to-video generation for runners without a local GPU."""
 
     endpoint = FAL_VIDEO_ENDPOINT
     queue_hosts = {"queue.fal.run"}
@@ -651,23 +474,22 @@ class FalVideoHub:
         with open(image_path, "rb") as image_file:
             image_data = base64.b64encode(image_file.read()).decode("ascii")
         input_data = {
-            "image_url": f"data:image/jpeg;base64,{image_data}",
+            "start_image_url": f"data:image/jpeg;base64,{image_data}",
             "prompt": prompt,
-            "negative_prompt": (
-                "cartoon, anime, illustration, painting, 2D animation, slideshow, frozen frame, "
-                "motionless subject, warped anatomy, flicker, morphing, text, logo"
-            ),
-            "num_frames": max(81, min(161, round(duration * 16) + 1)),
-            "frames_per_second": 16,
-            "resolution": "720p",
+            "duration": max(2, min(30, int(duration))),
+            "resolution": "1080p",
             "aspect_ratio": "9:16",
+            "audio": False,
+            "enable_prompt_expansion": True,
+            "enable_thinking": True,
+            "enable_safety_checker": True,
         }
         headers = {
             "Authorization": f"Key {self.api_key}",
             "Content-Type": "application/json",
         }
         endpoint_url = f"https://queue.fal.run/{self.endpoint}"
-        print("[Fal Video] Submitting keyframe animation to Wan2.2...")
+        print("[Fal Video] Submitting keyframe animation to Wan 3.0...")
         submission = requests.post(endpoint_url, headers=headers, json=input_data, timeout=(15, 90))
         submission.raise_for_status()
         queue_data = submission.json()
@@ -731,10 +553,10 @@ class FalVideoHub:
 class ClaudeHealer:
     """Self-healing debugger & 1-minute script duration calibrator."""
 
-    def __init__(self, api_key: str, model: str, poll_hub: PollinationsHub, text_models: list[str]):
+    def __init__(self, api_key: str, model: str, nvidia_hub: NvidiaBuildHub, text_models: list[str]):
         self.client = anthropic.Anthropic(api_key=api_key) if api_key else None
         self.model = model
-        self.poll_hub = poll_hub
+        self.nvidia_hub = nvidia_hub
         self.text_models = text_models
 
     def calibrate_hindi_duration(
@@ -753,7 +575,7 @@ class ClaudeHealer:
             f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
             f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
             f"'image_prompt' and 'motion_prompt') and preserve 'youtube_title', 'youtube_description', "
-            f"'youtube_tags', and 'music_prompt'.\n"
+            f"and 'youtube_tags'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
         if self.client:
@@ -765,15 +587,15 @@ class ClaudeHealer:
                 )
                 return clean_json_response(anthropic_response_text(res))
             except Exception as e:
-                print(f"[Healer] Claude calibrate failed ({e}); trying Pollinations Text...")
-        return self.poll_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
+                print(f"[Healer] Claude calibrate failed ({e}); trying NVIDIA Kimi...")
+        return self.nvidia_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
         print(f"[Healer] Patching failure at '{step}'...")
         format_rule = (
             f"Return ONLY valid raw JSON with keys: 'script' (165-185 words natural Hindi in Devanagari, "
             f"no emojis or markdown), 'scenes' (array of {target_scenes} objects, each with 'image_prompt' and "
-            f"'motion_prompt' in English), 'music_prompt' (English instrumental prompt), "
+            f"'motion_prompt' in English), "
             f"'youtube_title' (catchy Hindi/Hinglish title under 85 chars + #Shorts), "
             f"'youtube_description' (2-line Hindi hook + 5 hashtags), and 'youtube_tags' (array of 10 strings)."
             if expect_json
@@ -793,11 +615,11 @@ class ClaudeHealer:
                 text = anthropic_response_text(res)
                 return clean_json_response(text) if expect_json else text
             except Exception as e:
-                print(f"[Healer] Direct Claude failed ({e}); using Pollinations Text...")
+                print(f"[Healer] Direct Claude failed ({e}); using NVIDIA Kimi...")
 
         if expect_json:
             try:
-                return self.poll_hub.chat_json("You are an automated JSON pipeline debugger.", prompt, self.text_models)
+                return self.nvidia_hub.chat_json("You are an automated JSON pipeline debugger.", prompt, self.text_models)
             except Exception:
                 pass
             return {
@@ -830,7 +652,6 @@ class ClaudeHealer:
                     {"image_prompt": "golden beam of sunlight piercing the broken temple ceiling above the explorer", "motion_prompt": "the explorer leaps into the sunbeam while dust and glowing particles spiral upward"},
                     {"image_prompt": "shadow creature dissolving into luminous wisps as the explorer stands in a lush sunlit valley", "motion_prompt": "the creature bursts into fading golden sparks, the explorer exhales as the camera glides back to reveal the green valley"},
                 ],
-                "music_prompt": "whimsical cinematic orchestral strings building to a triumphant emotional piano finale",
                 "youtube_title": "इस पुराने मंदिर का दरवाज़ा कभी मत खोलना! 😱 #Shorts",
                 "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #3DCGI #ViralHindi",
                 "youtube_tags": ["shorts", "hindi story", "3d cgi", "horror mystery", "viral hindi", "kahani", "short story", "trending"],
@@ -841,28 +662,35 @@ class ClaudeHealer:
 class APISafeguardManager:
     def __init__(self):
         self.claude_key = os.getenv("CLAUDE_API_KEY", "")
-        self.poll_key = os.getenv("POLLINATIONS_API_KEY", "")
+        self.nvidia_key = os.getenv("NVIDIA_API_KEY", "")
         self.fal_key = os.getenv("FAL_KEY", "")
         self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 
-        if not self.poll_key:
-            raise ValueError("CRITICAL: POLLINATIONS_API_KEY is missing in .env or GitHub Secrets.")
+        if not self.nvidia_key:
+            raise ValueError("CRITICAL: NVIDIA_API_KEY is missing in .env or GitHub Secrets.")
+        if not self.claude_key:
+            raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
 
         self.prefs = {
             "text": parse_env_list(
-                "POLLINATIONS_TEXT_MODELS",
-                "openai/gpt-6-luna,z-ai/glm-5.3-flash,openai,claude,gemini",
+                "NVIDIA_TEXT_MODELS",
+                "moonshotai/kimi-k2.6",
             ),
-            "image": parse_env_list("POLLINATIONS_IMAGE_MODELS", "black-forest-labs/flux.1-schnell,tongyi-mai/z-image-turbo,flux"),
-            "video": parse_env_list(
-                "POLLINATIONS_VIDEO_MODELS",
-                "google/veo-3.1-fast,bytedance/seedance-2.5,alibaba/wan-2.2-fast,"
-                "lightricks/ltx-2.5-pro,wan-fast",
-            ),
-            "music": parse_env_list("POLLINATIONS_MUSIC_MODELS", "elevenmusic,music"),
-            "embeddings": parse_env_list("POLLINATIONS_EMBEDDING_MODELS", "openai/text-embedding-3-small"),
-            "3d": parse_env_list("POLLINATIONS_3D_MODELS", "microsoft/trellis-2"),
         }
+        nvidia_chat_base = os.getenv("NVIDIA_CHAT_BASE_URL", NVIDIA_CHAT_BASE).rstrip("/")
+        parsed_chat_base = urllib.parse.urlparse(nvidia_chat_base)
+        if parsed_chat_base.scheme != "https" or not parsed_chat_base.netloc:
+            raise ValueError("NVIDIA_CHAT_BASE_URL must be a valid HTTPS URL.")
+        nvidia_image_endpoint = os.getenv("NVIDIA_IMAGE_ENDPOINT", NVIDIA_IMAGE_ENDPOINT)
+        parsed_image_endpoint = urllib.parse.urlparse(nvidia_image_endpoint)
+        if parsed_image_endpoint.scheme != "https" or not parsed_image_endpoint.netloc:
+            raise ValueError("NVIDIA_IMAGE_ENDPOINT must be a valid HTTPS URL.")
+        self.nvidia = NvidiaBuildHub(
+            self.nvidia_key,
+            self.prefs["text"],
+            nvidia_image_endpoint,
+            nvidia_chat_base,
+        )
 
         self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
         self.hindi_rate = os.getenv("HINDI_VOICE_RATE", "+10%")
@@ -871,14 +699,13 @@ class APISafeguardManager:
         self.max_duration = float(os.getenv("MAX_VIDEO_DURATION", "64"))
         self.target_scenes = int(os.getenv("TARGET_SCENE_COUNT", "11"))
 
-        self.poll = PollinationsHub(self.poll_key)
         self.comfy = ComfyUIVideoHub(
             os.getenv("COMFYUI_BASE_URL", ""),
             os.getenv("COMFYUI_API_KEY", ""),
             os.getenv("COMFYUI_WORKFLOW_PATH", "comfyui_ltx_api_workflow.json"),
         )
         self.fal = FalVideoHub(self.fal_key)
-        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.poll, self.prefs["text"])
+        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.nvidia, self.prefs["text"])
 
     def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
         for attempt in range(retries):
@@ -1218,17 +1045,8 @@ class PeakTrendCrawler:
             if len(top_pool) == 30:
                 break
 
-        titles = [item["title"] for item in top_pool]
-        vectors = sg.poll.embed_texts([PeakTrendCrawler.NICHE_ANCHOR] + titles, sg.prefs["embeddings"])
-        if vectors:
-            anchor = np.array(vectors[0])
-            for idx, vec in enumerate(vectors[1:]):
-                v = np.array(vec)
-                sim = float(np.dot(anchor, v) / ((np.linalg.norm(anchor) * np.linalg.norm(v)) + 1e-9))
-                top_pool[idx]["final_score"] = top_pool[idx]["base_score"] * (0.6 + max(0.0, sim))
-        else:
-            for item in top_pool:
-                item["final_score"] = item["base_score"]
+        for item in top_pool:
+            item["final_score"] = item["base_score"]
 
         top_pool.sort(key=lambda x: x["final_score"], reverse=True)
         scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
@@ -1281,7 +1099,7 @@ class PeakTrendCrawler:
                 )
                 picked = clean_json_response(anthropic_response_text(res))
             else:
-                picked = sg.poll.chat_json(
+                picked = sg.nvidia.chat_json(
                     "You are a viral Hindi YouTube Shorts producer.", selector_prompt, sg.prefs["text"]
                 )
 
@@ -1329,6 +1147,7 @@ STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
 - "image_prompt": Photorealistic, high-end 3D CGI film frame with believable anatomy, physically based materials, realistic surfaces, natural light and atmospheric depth, vertical 9:16. Scene 1 is the opening frame: show the hook instantly with a clear focal subject, readable expression or striking scale, and strong foreground/background contrast; no establishing shot or title card.
 - "motion_prompt": Depict the exact story beat as continuous, lifelike 3D motion with believable weight, momentum, contact, and environmental response. Move characters and surroundings (for example cloth, dust, water, foliage, or machinery when present) and specify one purposeful camera move. No frozen subjects, slideshow motion, sudden cuts, or morphing.
+- "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
 YOUTUBE METADATA RULES:
@@ -1337,7 +1156,7 @@ YOUTUBE METADATA RULES:
 - "youtube_tags": Array of 10 relevant Hindi and English search terms about this story; avoid unrelated trend tags.
 
 Return ONLY raw JSON with keys:
-"script", "scenes", "music_prompt", "youtube_title", "youtube_description", "youtube_tags"
+"script", "scenes", "youtube_title", "youtube_description", "youtube_tags"
 """
         if self.claude:
             print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
@@ -1348,14 +1167,14 @@ Return ONLY raw JSON with keys:
             )
             return clean_json_response(anthropic_response_text(res))
 
-        return self.sg.poll.chat_json(
+        return self.sg.nvidia.chat_json(
             "You are India's top viral Hindi YouTube Shorts storyteller.", prompt, self.sg.prefs["text"]
         )
 
     def enrich_cinematics(self, data: dict, context=None) -> dict:
         payload_data = context if isinstance(context, dict) else data
         n_scenes = self.sg.target_scenes
-        print("[Tier 2] Pollinations Text sharpening 1-min Hindi hook & I2V motion prompts...")
+        print("[Tier 2] NVIDIA Kimi sharpening the Hindi hook and motion prompts...")
         system_prompt = (
             "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
@@ -1366,6 +1185,9 @@ Return ONLY raw JSON with keys:
             "opening naturally. Never add unsupported real-world claims or misleading clickbait. "
             "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
             f"Ensure exactly {n_scenes} scenes follow the script in order, preserving character appearance when characters are present. "
+            "Preserve or add a concise math_formula in scenes that explain a mathematical or scientific relationship; "
+            "use only basic LaTeX operators and safe commands (frac, sqrt, pi, theta, Delta, times, cdot), without "
+            "text, input, or custom LaTeX commands. Omit math_formula where it does not help explain the scene. "
             "Make scene 1 a scroll-stopping vertical opening frame that visualizes the spoken hook immediately, with a clear "
             "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
             "Make every English image_prompt a photorealistic high-end 3D CGI film frame with physically based materials, "
@@ -1375,10 +1197,10 @@ Return ONLY raw JSON with keys:
             "text, captions, and logos. "
             "Sharpen the specific, accurate curiosity-gap youtube_title (under 85 characters + #Shorts), concise Hindi "
             "description, and topic-relevant tags; avoid generic or unrelated hashtags. "
-            "Return ONLY raw JSON with the exact keys: 'script', 'scenes', 'music_prompt', "
+            "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
-        return self.sg.poll.chat_json(
+        return self.sg.nvidia.chat_json(
             system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
         )
 
@@ -1489,22 +1311,18 @@ class MediaEngine:
             f"Animate this exact story action: {mot_prompt}"
         )
 
-        img_path = sg.poll.generate_image(styled_img, f"scene_{idx}.jpg", sg.prefs["image"])
+        if isinstance(scene_obj, dict) and scene_obj.get("math_formula"):
+            from manim_renderer import render_formula_scene
+
+            math_video = render_formula_scene(
+                scene_obj["math_formula"],
+                f"scene_{idx}.mp4",
+            )
+            return ("video", math_video)
+
+        img_path = sg.nvidia.generate_image(styled_img, f"scene_{idx}.jpg")
 
         if use_ai_video:
-            comfy_hub = getattr(sg, "comfy", None)
-            if comfy_hub and comfy_hub.enabled:
-                try:
-                    comfy_video = comfy_hub.generate_video(
-                        styled_motion,
-                        img_path,
-                        f"scene_{idx}.mp4",
-                    )
-                    if comfy_video:
-                        return ("video", comfy_video)
-                except Exception as e:
-                    print(f"[Media] ComfyUI/LTX failed for scene {idx}: {e}; trying fal.ai.")
-
             fal_hub = getattr(sg, "fal", None)
             if fal_hub and fal_hub.api_key:
                 try:
@@ -1517,23 +1335,22 @@ class MediaEngine:
                     if fal_video:
                         return ("video", fal_video)
                 except Exception as e:
-                    print(f"[Media] Fal Wan2.2 failed for scene {idx}: {e}; trying Pollinations.")
+                    print(f"[Media] Fal Wan 3.0 failed for scene {idx}: {e}; trying ComfyUI/LTX.")
 
-            ref_url = sg.poll.upload_media(img_path)
-            vid_path = sg.poll.generate_video(
-                styled_motion,
-                f"scene_{idx}.mp4",
-                sg.prefs["video"],
-                duration=5,
-                reference_image_url=ref_url,
-            )
-            if vid_path:
-                return ("video", vid_path)
+            comfy_hub = getattr(sg, "comfy", None)
+            if comfy_hub and comfy_hub.enabled:
+                try:
+                    comfy_video = comfy_hub.generate_video(
+                        styled_motion,
+                        img_path,
+                        f"scene_{idx}.mp4",
+                    )
+                    if comfy_video:
+                        return ("video", comfy_video)
+                except Exception as e:
+                    print(f"[Media] ComfyUI/LTX failed for scene {idx}: {e}; using animated keyframe.")
             if require_ai_video:
-                raise RuntimeError(
-                    f"Scene {idx} has no validated moving video from ComfyUI/LTX, Fal, or Pollinations. "
-                    "Refusing to publish a still-image fallback in full-video mode."
-                )
+                raise RuntimeError(f"Scene {idx} has no validated moving video from Fal Wan 3.0 or ComfyUI/LTX.")
             print(f"[Media] Scene {idx} falling back to dynamic motion-pan + particles image.")
 
         return ("image", img_path)
@@ -1695,7 +1512,7 @@ def save_youtube_metadata(enriched: dict, topic: str):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="1-Min Peak Hindi Photorealistic 3D CGI Shorts Engine")
+    parser = argparse.ArgumentParser(description="Hindi educational Shorts engine with Claude, NVIDIA, and Manim")
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument(
         "--profile",
@@ -1703,19 +1520,22 @@ async def main():
         default="hybrid",
         help="full-video = require AI-generated motion in every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
     )
-    parser.add_argument("--export-3d", action="store_true", help="Also generate a 3D .glb asset")
-    parser.add_argument("--list-models", action="store_true", help="Print live Pollinations models and exit")
+    parser.add_argument("--list-models", action="store_true", help="Print configured NVIDIA model endpoints and exit")
     args = parser.parse_args()
 
     sg = APISafeguardManager()
-    sg.poll.check_balance()
 
     if args.list_models:
-        print(json.dumps(sg.poll.catalog, indent=2))
+        print(json.dumps(
+            {
+                "text": sg.prefs["text"],
+                "image_endpoint": sg.nvidia.image_endpoint,
+                "video": "fal.ai Wan 3.0 or ComfyUI/LTX (optional)",
+                "math_animation": "Manim + LaTeX",
+            },
+            indent=2,
+        ))
         return
-
-    if not sg.claude_key:
-        raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
 
     brain = IntelligenceCore(sg)
 
@@ -1765,11 +1585,7 @@ async def main():
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
 
-    # 5. Background Score via Pollinations Music
-    music_prompt = enriched.get("music_prompt", "cinematic suspense building to an emotional piano finale")
-    music_file = sg.poll.generate_music(music_prompt, "bgm.mp3", sg.prefs["music"])
-
-    # 6. Generate moving scenes (Fal Wan2.2 I2V, then Pollinations)
+    # 5. Generate moving scenes (Manim math animation, Fal Wan 3.0, then ComfyUI/LTX).
     assets = []
     scenes = enriched.get("scenes", [])
     for i, scene_obj in enumerate(scenes):
@@ -1793,18 +1609,9 @@ async def main():
         )
         assets.append(asset)
 
-    # 7. Optional 3D Export
-    if args.export_3d and scenes:
-        first_prompt = scenes[0].get("image_prompt", str(scenes[0])) if isinstance(scenes[0], dict) else str(scenes[0])
-        sg.poll.generate_3d_asset(
-            f"photorealistic 3D CGI explorer with consistent backpack and costume, {first_prompt}",
-            "character.glb",
-            sg.prefs["3d"],
-        )
-
-    # 8. Assemble Exact 1-Minute 1080x1920 Moving Short
+    # 6. Assemble Exact 1-Minute 1080x1920 Moving Short
     if assets:
-        Assembler.render(audio_file, assets, music_path=music_file, output_path="final_hindi_short.mp4")
+        Assembler.render(audio_file, assets, output_path="final_hindi_short.mp4")
 
 
 if __name__ == "__main__":

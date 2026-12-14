@@ -1,36 +1,51 @@
 # Twice-daily YouTube Shorts
 
-The GitHub Actions workflow in `.github/workflows/autopilot.yml` runs at **08:00 and 20:00 UTC every day** (13:30 and 01:30 India Standard Time). Scheduled videos rotate their subject focus across **mathematics, science, social science, general knowledge, and history**, then upload to YouTube with **public** visibility. If trend feeds have no topics in the scheduled subject, the engine uses a curated evergreen question in that subject. Scheduled and manual runs default to `hybrid`: try AI-generated motion for the first four scenes, then keep rendering with animated CGI keyframes and camera/particle motion if motion providers are unavailable. This prevents a lack of paid video-generation credits from stopping the entire video before upload. `full-video` remains an optional manual profile and fails rather than falling back when no provider returns validated motion; use it only when ComfyUI/LTX, fal.ai, or Pollinations video generation is configured and funded. `budget` uses keyframes and camera/particle motion for all scenes. The rendered MP4 is retained as a workflow artifact.
+The GitHub Actions workflow runs at **08:00 and 20:00 UTC** daily (13:30 and 01:30 India Standard Time). It generates a factual, suspenseful Hindi Short about mathematics, science, social science, general knowledge, or history and uploads it publicly to YouTube.
 
-## Repository setup
+The generation pipeline uses Claude Sonnet 5.5 for the Hindi script, NVIDIA Build's Moonshot Kimi model for story refinement, and NVIDIA FLUX.3 for vertical keyframes. Formula-based scenes use Manim and LaTeX. For AI motion, the hybrid profile prioritizes fal.ai Wan 3.0 image-to-video at 1080p, falls back to ComfyUI/LTX, and uses animated keyframes when neither provider is configured or available. It tries AI motion for the first four scene slots; `full-video` requires a working motion provider for every non-math scene, while `budget` uses keyframes and camera motion. The rendered MP4 is retained as a workflow artifact.
 
-Add these repository Actions secrets under **Settings → Secrets and variables → Actions**:
+## Required repository secrets
 
-| Secret | Value |
+Add these under **Settings → Secrets and variables → Actions**:
+
+| Secret | Purpose |
 | --- | --- |
-| `POLLINATIONS_API_KEY` | API key required by the generation engine |
-| `CLAUDE_API_KEY` | API key used by Claude to draft the Hindi story |
-| `COMFYUI_BASE_URL` | HTTPS URL of your remotely hosted ComfyUI server (for example, your authenticated GPU endpoint) |
-| `COMFYUI_API_KEY` | Optional bearer token if your ComfyUI endpoint or reverse proxy requires it |
-| `FAL_KEY` | fal.ai API key for hosted Wan2.2 image-to-video generation; add this for the primary motion provider |
-| `YOUTUBE_CLIENT_ID` | OAuth 2.0 client ID for a Google Cloud OAuth client |
-| `YOUTUBE_CLIENT_SECRET` | Matching OAuth client secret |
-| `YOUTUBE_REFRESH_TOKEN` | Refresh token authorized to upload videos and change their privacy |
+| `CLAUDE_API_KEY` | Claude API key for the Hindi script |
+| `NVIDIA_API_KEY` | NVIDIA Build API key for Moonshot Kimi and FLUX.3 |
+| `YOUTUBE_CLIENT_ID` | Google OAuth client ID |
+| `YOUTUBE_CLIENT_SECRET` | Matching Google OAuth client secret |
+| `YOUTUBE_REFRESH_TOKEN` | OAuth refresh token with `youtube.upload` scope |
 
-In Google Cloud, enable **YouTube Data API v3**, configure the OAuth consent screen, and create an OAuth client. For a refresh token, put the downloaded client configuration in the repository root as `client_secret.json` (it is git-ignored), install the packages from `requirements.txt`, and run:
+Optional motion provider secrets:
+
+| Secret | Purpose |
+| --- | --- |
+| `COMFYUI_BASE_URL` | HTTPS URL of a ComfyUI server with an LTX image-to-video workflow |
+| `COMFYUI_API_KEY` | Optional bearer token for the ComfyUI endpoint |
+| `FAL_KEY` | fal.ai API key for hosted Wan 3.0 image-to-video; required to enable hosted AI motion |
+
+`NVIDIA_API_KEY` and `FAL_KEY` are separate credentials: NVIDIA Build does not provide the Wan video endpoint used here. Wan 3.0 calls are billed by fal.ai; the scheduled hybrid profile may generate up to four AI-motion clips per video (up to eight per day). Check current fal.ai model pricing and usage limits before adding `FAL_KEY`. NVIDIA settings can be overridden with repository variables: `NVIDIA_TEXT_MODELS` (default `moonshotai/kimi-k2.6`), `NVIDIA_CHAT_BASE_URL` (default `https://integrate.api.nvidia.com/v1`), and `NVIDIA_IMAGE_ENDPOINT` (default `https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein`). Keep API keys in GitHub Secrets, never in the repository.
+
+The current NVIDIA NIM catalog documents Moonshot Kimi and FLUX.3 image generation but does not list a Wan video-generation endpoint. Wan 3.0 is supported through fal.ai's hosted API; NVIDIA image/text access alone does not provide Wan motion generation. See [fal.ai's Wan 3.0 image-to-video API](https://fal.ai/models/alibaba/wan-3.0/image-to-video/api) and [NVIDIA's visual model catalog](https://docs.api.nvidia.com/nim/reference/visual-models-apis) for current model behavior and terms. Model access, availability, usage limits, and license requirements depend on the provider.
+
+## Manim and LaTeX math scenes
+
+Claude may attach a concise LaTeX equation to scenes that explain a mathematical or scientific relationship. The renderer uses a fixed Manim template and `MathTex` to animate the formula. It does **not** execute model-written Python; LaTeX commands are restricted to an allow-list before rendering. GitHub Actions installs Manim's Cairo/Pango and TeX dependencies. Scenes without equations continue through the NVIDIA visual path.
+
+## ComfyUI + LTX
+
+The GitHub Actions runner has no GPU, so ComfyUI must run on a separate GPU host reachable over HTTPS. Create and test an image-to-video workflow with a `LoadImage` node and video-save node, then export **Save (API Format)** as `comfyui_ltx_api_workflow.json`. In the graph, set the positive text-encode node's `text` input to `{{PROMPT}}` and the `LoadImage` node's `image` input to `{{IMAGE}}`. You may set the repository variable `COMFYUI_WORKFLOW_PATH` to another repository-relative path. Keep the service private behind HTTPS and authentication; do not expose an unauthenticated ComfyUI port publicly. LTX checkpoints can require substantial GPU memory/storage, and model weights may have separate license terms.
+
+## YouTube OAuth setup
+
+Enable **YouTube Data API v3** in Google Cloud, configure the OAuth consent screen, and create an OAuth client. For a refresh token, put the downloaded client configuration in the repository root as the git-ignored `client_secret.json`, install `requirements.txt`, and run:
 
 ```shell
 python get_refresh_token.py
 ```
 
-Save the printed refresh token as `YOUTUBE_REFRESH_TOKEN`; use the matching client ID and secret from the downloaded OAuth configuration for the other two YouTube secrets. Daily publishing requires the `youtube.upload` scope. The helper also requests `youtube.force-ssl` for its optional command-line operation to change visibility on an existing video; that permission is not required by the scheduled upload workflow. Keep all credentials in GitHub Secrets, not in the repository. OAuth consent-screen testing mode can cause refresh tokens to expire; configure the consent screen appropriately for ongoing automation.
+Save the printed refresh token and matching client credentials as the GitHub secrets above. OAuth consent-screen testing mode can cause refresh tokens to expire; configure the consent screen for ongoing automation.
 
-## ComfyUI + LTX video generation
+## Testing and reliability
 
-The GitHub Actions runner has no GPU, so ComfyUI must run on a separate GPU host that Actions can reach over HTTPS. Install a current ComfyUI release and the LTX model/version you intend to use on that host, then create and test an **image-to-video** workflow with a `LoadImage` node and a video save node. In ComfyUI, export it using **Save (API Format)** and save the API-format node graph in the repository as `comfyui_ltx_api_workflow.json` (or set the repository variable `COMFYUI_WORKFLOW_PATH` to another repository-relative path). In the exported graph, set the positive text-encode node's `text` input to exactly `{{PROMPT}}` and the `LoadImage` node's `image` input to exactly `{{IMAGE}}`; the graph must save its generated clip as a video output.
-
-Set `COMFYUI_BASE_URL` and, if required, `COMFYUI_API_KEY` in repository Actions secrets. The runner uploads each generated scene keyframe to ComfyUI, queues the configured workflow, polls for completion, downloads its saved video, and checks for portrait dimensions and actual frame motion. Keep the service private behind HTTPS and authentication; do not expose an unauthenticated ComfyUI port to the public internet. LTX checkpoints can require substantial GPU memory/storage, and model weights may have separate license terms. The ComfyUI backend is optional: without a base URL, generation tries fal.ai and Pollinations when in `hybrid` or `full-video` mode.
-
-Claude Sonnet 5.5 (`claude-sonnet-5-5`) drafts and refines the Hindi story; the workflow explicitly selects this model through the Claude API. Pollinations Text then refines suspense, pacing, and scene continuity; GPT-6 Luna (`openai/gpt-6-luna`) and GLM-5.3 Flash (`z-ai/glm-5.3-flash`) are preferred for that text and motion-prompt refinement. These Pollinations models are **text-only models**, not video generators. Actual clips are generated separately through ComfyUI with your installed LTX workflow, video-capable Pollinations models (Veo 3.1 Fast, Seedance 2.5, Wan 2.2 Fast, and LTX 2.5 Pro, subject to live catalog availability), or fal.ai's hosted Wan2.2 image-to-video endpoint. The hosted video models are paid/metered; Pollinations has returned HTTP 402 for video-generation requests in this repository. Add and fund at least one motion provider if you require real AI-generated movement in every scene. fal.ai may incur charges; review provider pricing and configure spending limits before enabling scheduled runs. Add `FAL_KEY` under **Settings → Secrets and variables → Actions** to enable fal.ai. The scheduled hybrid profile continues with animated keyframes when video models are unavailable; AI image generation, Claude, GitHub Actions availability, and YouTube API quotas still depend on their providers.
-
-The story brief is tuned for retention: an immediate visual hook, one clear curiosity question, a fresh clue or payoff every 5-7 seconds, and a factual resolution that loops naturally to the opening. Visual prompts request photorealistic 3D CGI, realistic materials, natural lighting, and physically plausible motion. Generative video can produce a 3D-rendered appearance, but does not guarantee an editable, geometrically consistent 3D scene. Titles and tags should be specific and compelling without misleading viewers. Topic discovery draws from Google News, Google Trends, and Reddit; scheduled runs cycle through mathematics, science, social science, general knowledge, and history, preferring current discovered topics in the scheduled subject. Prompts require factual claims to stay grounded and imagined scenes or dialogue to be treated as dramatization. `CLAUDE_API_KEY` and `POLLINATIONS_API_KEY` are required for a run; `FAL_KEY` is needed to use fal.ai as a motion provider. Start a test from **Actions → Twice-daily YouTube Shorts → Run workflow** and supply a custom topic; the default `hybrid` profile is the resilient setting. Select `full-video` only when a funded motion provider is available. The schedule runs at the two listed UTC times, but GitHub Actions can delay or skip scheduled events during platform incidents, and external API/quota failures cannot be eliminated by repository code. To change visibility, use YouTube Studio; the workflow only handles newly generated video uploads.
+Start a manual test from **Actions → Twice-daily YouTube Shorts → Run workflow** and provide a custom topic. `hybrid` is the resilient profile; choose `full-video` only when a funded motion provider is available. After deploying this workflow, remove the now-unused `POLLINATIONS_API_KEY` Actions secret. GitHub Actions may delay or skip scheduled events during platform incidents, and external API/quota failures cannot be eliminated by repository code. To change visibility, use YouTube Studio; the workflow only handles newly generated uploads.

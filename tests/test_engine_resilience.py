@@ -16,22 +16,44 @@ import engine
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
-    def test_video_generation_uses_video_models_not_text_only_models(self):
+    def test_nvidia_configuration_uses_kimi_and_claude(self):
         with (
-            patch.dict(os.environ, {"POLLINATIONS_API_KEY": "test-key"}, clear=True),
-            patch("engine.PollinationsHub", return_value=object()),
+            patch.dict(
+                os.environ,
+                {"NVIDIA_API_KEY": "test-key", "CLAUDE_API_KEY": "claude-key"},
+                clear=True,
+            ),
+            patch(
+                "engine.NvidiaBuildHub",
+                return_value=SimpleNamespace(image_endpoint="https://image.test"),
+            ),
+            patch("engine.ComfyUIVideoHub"),
+            patch("engine.FalVideoHub"),
             patch("engine.ClaudeHealer", return_value=object()),
         ):
             safeguards = engine.APISafeguardManager()
 
         self.assertEqual(safeguards.claude_model, "claude-sonnet-5-5")
-        self.assertEqual(
-            safeguards.prefs["text"][:2],
-            ["openai/gpt-6-luna", "z-ai/glm-5.3-flash"],
+        self.assertEqual(safeguards.prefs["text"], ["moonshotai/kimi-k2.6"])
+        self.assertNotIn("poll", safeguards.__dict__)
+
+    def test_nvidia_kimi_chat_uses_configured_model_and_parses_json(self):
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "choices": [
+                    {"message": {"content": '{"chosen_index": 1, "viral_hindi_angle": "रहस्य"}'}}
+                ]
+            },
         )
-        self.assertIn("google/veo-3.1-fast", safeguards.prefs["video"])
-        self.assertNotIn("openai/gpt-6-luna", safeguards.prefs["video"])
-        self.assertNotIn("z-ai/glm-5.3-flash", safeguards.prefs["video"])
+        hub = engine.NvidiaBuildHub("test-key", ["moonshotai/kimi-k2.6"], "https://image.test")
+
+        with patch("engine.requests.post", return_value=response) as post:
+            result = hub.chat_json("system", "topic", ["moonshotai/kimi-k2.6"])
+
+        self.assertEqual(result["chosen_index"], 1)
+        self.assertEqual(post.call_args.args[0], "https://integrate.api.nvidia.com/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k2.6")
 
     def test_topic_classifier_covers_requested_educational_domains(self):
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
@@ -67,8 +89,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_scheduled_run_uses_evergreen_fallback_when_subject_is_missing(self):
         safeguards = SimpleNamespace(
-            poll=SimpleNamespace(embed_texts=lambda texts, preferences: []),
-            prefs={"embeddings": []},
+            prefs={"text": ["moonshotai/kimi-k2.6"]},
         )
         with (
             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
@@ -118,72 +139,6 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             [item["domain"] for item in shortlist],
             ["science", "history", "internet_culture", "arts_and_culture"],
         )
-
-    def test_video_generation_rejects_landscape_model_output_and_fails_over(self):
-        class FakeVideoClip:
-            def __init__(self, path, width, height):
-                self.duration = 5
-                self.w = width
-                self.h = height
-                self.closed = False
-
-            def get_frame(self, timestamp):
-                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
-
-            def close(self):
-                self.closed = True
-
-        rejected_clip = FakeVideoClip("unused", 1920, 1080)
-        accepted_clip = FakeVideoClip("unused", 720, 1280)
-        poll = object.__new__(engine.PollinationsHub)
-        poll.catalog = {"video": ["first-model", "second-model"]}
-        poll.headers = {}
-        response = SimpleNamespace(
-            content=b"x" * 30000,
-            headers={"Content-Type": "video/mp4"},
-            raise_for_status=lambda: None,
-        )
-
-        with tempfile.TemporaryDirectory() as directory:
-            output_path = Path(directory) / "scene.mp4"
-            with (
-                patch("engine.requests.get", return_value=response) as get,
-                patch(
-                    "engine.VideoFileClip",
-                    side_effect=[rejected_clip, accepted_clip],
-                ),
-            ):
-                result = poll.generate_video("explorer runs", str(output_path), [])
-
-            self.assertEqual(result, str(output_path))
-            self.assertEqual(output_path.read_bytes(), response.content)
-            self.assertEqual(get.call_count, 2)
-            self.assertTrue(rejected_clip.closed)
-            self.assertFalse((Path(directory) / "scene.part.mp4").exists())
-
-    def test_video_generation_stops_retrying_models_after_payment_required(self):
-        poll = object.__new__(engine.PollinationsHub)
-        poll.catalog = {"video": ["first-model", "second-model"]}
-        poll.headers = {}
-        response = SimpleNamespace(
-            raise_for_status=lambda: (_ for _ in ()).throw(
-                engine.requests.HTTPError(
-                    "Payment Required",
-                    response=SimpleNamespace(status_code=402),
-                )
-            )
-        )
-
-        with patch("engine.requests.get", return_value=response) as get:
-            self.assertIsNone(
-                poll.generate_video("animated scene", "scene.mp4", ["first-model"])
-            )
-            self.assertIsNone(
-                poll.generate_video("another scene", "scene-2.mp4", ["first-model"])
-            )
-
-        self.assertEqual(get.call_count, 1)
-        self.assertTrue(poll.video_generation_unavailable)
 
     def test_video_generation_rejects_motionless_clips(self):
         clip = SimpleNamespace(
@@ -332,23 +287,30 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(result, str(output_path))
             self.assertEqual(output_path.read_bytes(), video_bytes)
-            self.assertEqual(post.call_args.kwargs["json"]["num_frames"], 81)
-            self.assertTrue(post.call_args.kwargs["json"]["image_url"].endswith("a2V5ZnJhbWU="))
+            self.assertEqual(
+                post.call_args.args[0],
+                "https://queue.fal.run/alibaba/wan-3.0/image-to-video",
+            )
+            input_data = post.call_args.kwargs["json"]
+            self.assertTrue(input_data["start_image_url"].endswith("a2V5ZnJhbWU="))
+            self.assertEqual(input_data["duration"], 5)
+            self.assertEqual(input_data["resolution"], "1080p")
+            self.assertEqual(input_data["aspect_ratio"], "9:16")
+            self.assertFalse(input_data["audio"])
+            self.assertTrue(input_data["enable_thinking"])
             self.assertFalse((Path(directory) / "scene.part.mp4").exists())
 
     def test_full_video_scene_refuses_still_fallback(self):
-        poll = SimpleNamespace(
-            generate_image=lambda prompt, path, preferred: path,
-            upload_media=lambda path: "https://example.test/keyframe.jpg",
-            generate_video=lambda *args, **kwargs: None,
+        nvidia = SimpleNamespace(
+            generate_image=lambda prompt, path: path,
         )
         safeguards = SimpleNamespace(
             fal=engine.FalVideoHub(""),
-            poll=poll,
-            prefs={"image": [], "video": []},
+            nvidia=nvidia,
+            prefs={"image": []},
         )
 
-        with self.assertRaisesRegex(RuntimeError, "Refusing to publish a still-image fallback"):
+        with self.assertRaisesRegex(RuntimeError, "no validated moving video"):
             engine.MediaEngine.generate_animated_scene(
                 {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
                 1,
@@ -357,13 +319,9 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
                 require_ai_video=True,
             )
 
-    def test_scene_prefers_configured_comfyui_video_provider(self):
-        poll = SimpleNamespace(
-            generate_image=lambda prompt, path, preferred: path,
-            upload_media=lambda path: self.fail("Pollinations should not run after ComfyUI success"),
-            generate_video=lambda *args, **kwargs: self.fail(
-                "Pollinations video should not run after ComfyUI success"
-            ),
+    def test_scene_uses_comfyui_when_fal_is_not_configured(self):
+        nvidia = SimpleNamespace(
+            generate_image=lambda prompt, path: path,
         )
         comfy = SimpleNamespace(
             enabled=True,
@@ -372,8 +330,8 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         safeguards = SimpleNamespace(
             comfy=comfy,
             fal=engine.FalVideoHub(""),
-            poll=poll,
-            prefs={"image": [], "video": []},
+            nvidia=nvidia,
+            prefs={"image": []},
         )
 
         result = engine.MediaEngine.generate_animated_scene(
@@ -386,24 +344,72 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, ("video", "scene_1.mp4"))
 
-    def test_image_generation_validates_and_normalizes_image_payload(self):
+    def test_scene_prefers_configured_fal_wan_over_comfyui(self):
+        nvidia = SimpleNamespace(
+            generate_image=lambda prompt, path: path,
+        )
+        fal = SimpleNamespace(
+            api_key="test-fal-key",
+            generate_video=lambda prompt, image_path, out_path, duration: out_path,
+        )
+        comfy = SimpleNamespace(
+            enabled=True,
+            generate_video=lambda *args: self.fail("Wan should be tried before ComfyUI."),
+        )
+        safeguards = SimpleNamespace(
+            comfy=comfy,
+            fal=fal,
+            nvidia=nvidia,
+            prefs={"image": []},
+        )
+
+        result = engine.MediaEngine.generate_animated_scene(
+            {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
+            1,
+            safeguards,
+            use_ai_video=True,
+            require_ai_video=True,
+        )
+
+        self.assertEqual(result, ("video", "scene_1.mp4"))
+
+    def test_formula_scene_uses_manim_instead_of_image_provider(self):
+        safeguards = SimpleNamespace(
+            nvidia=SimpleNamespace(
+                generate_image=lambda *args: self.fail("Formula scenes should use Manim.")
+            )
+        )
+        with patch(
+            "manim_renderer.render_formula_scene",
+            return_value="scene_2.mp4",
+        ) as render:
+            result = engine.MediaEngine.generate_animated_scene(
+                {"math_formula": "E = mc^2"},
+                2,
+                safeguards,
+            )
+
+        self.assertEqual(result, ("video", "scene_2.mp4"))
+        render.assert_called_once_with("E = mc^2", "scene_2.mp4")
+
+    def test_nvidia_flux_image_generation_decodes_and_normalizes_image(self):
         image_bytes = BytesIO()
         Image.effect_noise((512, 768), 80).convert("RGB").save(image_bytes, format="PNG")
+        encoded_image = engine.base64.b64encode(image_bytes.getvalue()).decode("ascii")
         response = SimpleNamespace(
-            content=image_bytes.getvalue(),
-            headers={"Content-Type": "image/png"},
+            json=lambda: {"artifacts": [{"base64": encoded_image, "finishReason": "SUCCESS"}]},
             raise_for_status=lambda: None,
         )
-        poll = object.__new__(engine.PollinationsHub)
-        poll.catalog = {"image": ["image-model"]}
-        poll.headers = {}
+        nvidia = engine.NvidiaBuildHub("test-key", ["moonshotai/kimi-k2.6"], "https://image.test")
 
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "scene.jpg"
-            with patch("engine.requests.get", return_value=response):
-                result = poll.generate_image("3D animated forest", str(output_path), [])
+            with patch("engine.requests.post", return_value=response) as post:
+                result = nvidia.generate_image("3D animated forest", str(output_path))
 
             self.assertEqual(result, str(output_path))
+            self.assertEqual(post.call_args.kwargs["json"]["width"], 768)
+            self.assertEqual(post.call_args.kwargs["json"]["height"], 1344)
             with Image.open(output_path) as generated_image:
                 self.assertEqual(generated_image.format, "JPEG")
                 self.assertEqual(generated_image.size, (512, 768))
