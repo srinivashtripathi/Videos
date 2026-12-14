@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,11 @@ from blender_renderer import render_blender_scene
 
 class BlenderRendererTests(unittest.TestCase):
     def test_renderer_encodes_blender_frames_and_moves_video_into_place(self):
+        rendered_scene_data = []
+
         def fake_blender(command, **kwargs):
+            input_path = Path(command[command.index("--input-json") + 1])
+            rendered_scene_data.append(json.loads(input_path.read_text(encoding="utf-8")))
             frame_prefix = command[command.index("--output") + 1]
             for frame_number in range(1, 121):
                 Path(f"{frame_prefix}{frame_number:04d}.png").write_bytes(b"png")
@@ -32,7 +37,11 @@ class BlenderRendererTests(unittest.TestCase):
                 ) as run,
             ):
                 result = render_blender_scene(
-                    {"image_prompt": "A planet", "motion_prompt": "An orbiting moon"},
+                    {
+                        "image_prompt": "A planet",
+                        "motion_prompt": "An orbiting moon",
+                        "scene_index": 4,
+                    },
                     str(output_path),
                     duration=5,
                 )
@@ -44,6 +53,7 @@ class BlenderRendererTests(unittest.TestCase):
             self.assertIn("--background", run.call_args_list[0].args[0])
             self.assertIn("--python-exit-code", run.call_args_list[0].args[0])
             self.assertIn("libx264", run.call_args_list[1].args[0])
+            self.assertEqual(rendered_scene_data[0]["scene_index"], 4)
             self.assertEqual(list(Path(directory).iterdir()), [output_path])
 
     def test_renderer_fails_explicitly_when_blender_is_missing(self):

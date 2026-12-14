@@ -54,7 +54,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
                 self.closed = True
 
         clip = FakeVideoClip("scene_1.mp4")
-        scene = {"image_prompt": "A planet", "motion_prompt": "A moon orbits"}
+        scene = {"image_prompt": "A planet", "motion_prompt": "A moon orbits", "scene_index": 1}
         with (
             patch("blender_renderer.render_blender_scene", return_value="scene_1.mp4") as render,
             patch("engine.VideoFileClip", return_value=clip),

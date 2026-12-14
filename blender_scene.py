@@ -115,21 +115,97 @@ def animate_orbit(obj, end_frame, radius, height, phase):
                 point.interpolation = "LINEAR"
 
 
-def add_text(text, location, size, mat):
-    bpy.ops.object.text_add(location=location, rotation=(math.pi / 2, 0, 0))
-    obj = bpy.context.object
-    obj.name = "3D subject label"
-    obj.data.body = text
-    obj.data.align_x = "CENTER"
-    obj.data.size = size
-    obj.data.extrude = 0.015
-    obj.data.bevel_depth = 0.006
-    assign_material(obj, mat)
-    obj.location.z -= 1.2
+def animate_orbit_xz(obj, end_frame, radius, center_z, phase, center_x=0):
+    for frame, angle in (
+        (1, phase),
+        (end_frame // 2, phase + math.pi),
+        (end_frame, phase + math.tau),
+    ):
+        obj.location = (
+            center_x + radius * math.cos(angle),
+            0,
+            center_z + radius * math.sin(angle),
+        )
+        obj.keyframe_insert(data_path="location", frame=frame)
+    if obj.animation_data and obj.animation_data.action:
+        for curve in getattr(obj.animation_data.action, "fcurves", ()):
+            for point in curve.keyframe_points:
+                point.interpolation = "LINEAR"
+
+
+def animate_location(obj, end_frame, start, finish):
+    obj.location = start
     obj.keyframe_insert(data_path="location", frame=1)
-    obj.location.z += 0.3
-    obj.keyframe_insert(data_path="location", frame=32)
+    obj.location = finish
+    obj.keyframe_insert(data_path="location", frame=end_frame)
+    if obj.animation_data and obj.animation_data.action:
+        for curve in getattr(obj.animation_data.action, "fcurves", ()):
+            for point in curve.keyframe_points:
+                point.interpolation = "BEZIER"
+
+
+def add_polyline(name, points, mat, thickness=0.025):
+    curve = bpy.data.curves.new(name, "CURVE")
+    curve.dimensions = "3D"
+    curve.bevel_depth = thickness
+    curve.bevel_resolution = 2
+    spline = curve.splines.new("POLY")
+    spline.points.add(len(points) - 1)
+    for spline_point, point in zip(spline.points, points):
+        spline_point.co = (*point, 1)
+    obj = bpy.data.objects.new(name, curve)
+    bpy.context.collection.objects.link(obj)
+    assign_material(obj, mat)
     return obj
+
+
+def add_arrow(name, start, finish, mat, radius=0.065):
+    direction = Vector(finish) - Vector(start)
+    midpoint = (Vector(finish) + Vector(start)) / 2
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=20,
+        radius=radius,
+        depth=max(0.1, direction.length - radius * 4),
+        location=midpoint,
+    )
+    shaft = bpy.context.object
+    shaft.name = f"{name} shaft"
+    shaft.rotation_euler = direction.to_track_quat("Z", "Y").to_euler()
+    assign_material(shaft, mat)
+
+    bpy.ops.mesh.primitive_cone_add(
+        vertices=24,
+        radius1=radius * 3.2,
+        radius2=0,
+        depth=radius * 7,
+        location=finish,
+    )
+    head = bpy.context.object
+    head.name = f"{name} arrowhead"
+    head.rotation_euler = direction.to_track_quat("Z", "Y").to_euler()
+    assign_material(head, mat)
+
+
+def add_spacetime_grid(mat):
+    for fixed_x in range(-6, 7):
+        points = []
+        for step in range(-12, 13):
+            x = fixed_x * 0.8
+            z = step * 0.48
+            radius_squared = x * x + z * z
+            y = 2.4 * math.exp(-radius_squared / 13)
+            points.append((x, y, z))
+        add_polyline(f"Spacetime grid x {fixed_x}", points, mat, thickness=0.018)
+
+    for fixed_z in range(-12, 13):
+        points = []
+        for step in range(-12, 13):
+            x = step * 0.48
+            z = fixed_z * 0.48
+            radius_squared = x * x + z * z
+            y = 2.4 * math.exp(-radius_squared / 13)
+            points.append((x, y, z))
+        add_polyline(f"Spacetime grid z {fixed_z}", points, mat, thickness=0.018)
 
 
 def focus_for_prompt(prompt):
@@ -149,18 +225,55 @@ def focus_for_prompt(prompt):
     return "SCIENCE", "science"
 
 
-def build_subject(kind, mats, end_frame):
+def build_gravity_subject(mats, end_frame, shot):
+    cyan, blue, gold, purple, white = mats
+    if shot == 0:
+        primary = add_sphere("Orbiting planet", (0, 0, 0), (2.35, 2.35, 2.35), blue, 4)
+        add_torus("Orbital path", (0, 0, 0), 4.0, 0.035, cyan, (math.pi / 2, 0, 0))
+        moon = add_sphere("Orbiting moon", (4.0, 0, 0), (0.38, 0.38, 0.38), white, 3)
+        animate_orbit_xz(moon, end_frame, 4.0, 0, 0)
+        add_arrow("Gravity pull", (3.4, -0.3, -0.5), (2.2, -0.3, -0.5), gold)
+    elif shot == 1:
+        primary = add_sphere("Massive planet", (0, 0, -0.7), (2.7, 2.7, 2.7), blue, 4)
+        falling_body = add_sphere("Falling moon", (-3.8, -0.5, 4.0), (0.43, 0.43, 0.43), gold, 3)
+        animate_location(falling_body, end_frame, (-3.8, -0.5, 4.0), (-0.3, -0.5, 2.2))
+        add_polyline(
+            "Falling path",
+            [(-4.3, -0.2, 4.7), (-3.2, -0.2, 3.9), (-2.0, -0.2, 3.2), (-0.7, -0.2, 2.5)],
+            cyan,
+            thickness=0.04,
+        )
+        add_arrow("Gravity pull", (0, -0.4, 3.0), (0, -0.4, 2.0), gold)
+    elif shot == 2:
+        primary = add_sphere("Sun", (0, 0, 0), (1.55, 1.55, 1.55), gold, 4)
+        add_torus("Planet orbit", (0, 0, 0), 4.4, 0.035, cyan, (math.pi / 2, 0, 0))
+        planet = add_sphere("Orbiting planet", (4.4, 0, 0), (0.68, 0.68, 0.68), blue, 3)
+        animate_orbit_xz(planet, end_frame, 4.4, 0, 0)
+        add_arrow("Forward motion", (4.4, -0.4, 0.85), (5.5, -0.4, 1.2), white)
+    elif shot == 3:
+        add_spacetime_grid(cyan)
+        primary = add_sphere("Spacetime mass", (0, -0.4, 0.6), (1.55, 1.55, 1.55), gold, 4)
+        satellite = add_sphere("Spacetime satellite", (2.8, -0.2, 1.2), (0.34, 0.34, 0.34), white, 3)
+        animate_orbit_xz(satellite, end_frame, 2.8, 1.2, 0.3)
+    else:
+        primary = add_sphere("Planet", (1.0, 0, -0.35), (2.0, 2.0, 2.0), blue, 4)
+        add_torus("Wide orbit", (1.0, 0, -0.35), 3.6, 0.04, purple, (math.pi / 2, 0.1, 0))
+        add_torus("Tilted orbit", (1.0, 0, -0.35), 2.8, 0.06, cyan, (math.pi / 2, 0.55, 0.2))
+        moon = add_sphere("Orbiting moon", (4.6, 0, -0.35), (0.32, 0.32, 0.32), white, 3)
+        animate_orbit_xz(moon, end_frame, 3.6, -0.35, 0, center_x=1.0)
+        add_sphere("Distant sun", (-4.2, 1.0, 3.8), (0.65, 0.65, 0.65), gold, 3)
+    return primary
+
+
+def build_subject(kind, mats, end_frame, shot=0):
     cyan, blue, gold, purple, white = mats
     if kind == "gravity":
-        primary = add_sphere("Planet", (0, 0, 0), (2.6, 2.6, 2.6), blue, 4)
-        add_torus("Orbital path", (0, 0, 0), 4.1, 0.045, cyan, (math.pi / 2, 0, 0))
-        add_torus("Gravity lens", (0, 0, 0), 3.2, 0.08, gold)
-        moon = add_sphere("Orbiting moon", (4.1, 0, 0), (0.48, 0.48, 0.48), white, 3)
-        animate_orbit(moon, end_frame, 4.1, 0, 0)
-        add_sphere("Far moon", (-3.4, 0.4, 1.1), (0.23, 0.23, 0.23), gold, 2)
+        primary = build_gravity_subject(mats, end_frame, shot)
     elif kind == "atomic":
         primary = add_sphere("Atomic nucleus", (0, 0, 0), (0.95, 0.95, 0.95), gold, 3)
-        for index, rotation in enumerate(((0, 0, 0), (0.9, 0.7, 0.5), (1.5, 0.2, 1.2))):
+        rotations = ((0, 0, 0), (0.9, 0.7, 0.5), (1.5, 0.2, 1.2))
+        for index, rotation in enumerate(rotations):
+            rotation = (rotation[0] + shot * 0.09, rotation[1], rotation[2] + shot * 0.12)
             orbit = add_torus(
                 f"Electron orbital {index + 1}",
                 (0, 0, 0),
@@ -176,10 +289,10 @@ def build_subject(kind, mats, end_frame):
                 (0.22, 0.22, 0.22),
                 (cyan, purple, white)[index],
             )
-            animate_orbit(electron, end_frame, 3.1 + index * 0.35, 0, index * 1.7)
+            animate_orbit(electron, end_frame, 3.1 + index * 0.35, 0, index * 1.7 + shot * 0.4)
     elif kind == "neural":
         primary = add_sphere("Neuron core", (0, 0, 0), (1.35, 1.35, 1.35), purple, 3)
-        random.seed(41)
+        random.seed(41 + shot * 101)
         for index in range(14):
             angle = math.tau * index / 14
             start = (1.2 * math.cos(angle), 1.2 * math.sin(angle), 0)
@@ -201,13 +314,14 @@ def build_subject(kind, mats, end_frame):
         primary.scale.z = 1.15
     elif kind == "ocean":
         primary = add_sphere("Ocean world", (0, 0, 0), (2.7, 2.7, 2.7), cyan, 4)
+        wave_colors = (blue, cyan, white, gold)
         for index in range(4):
             ring = add_torus(
                 f"Wave ring {index}",
-                (0, 0, 0.25 * index - 0.4),
+                (0, 0, 0.25 * index - 0.4 + shot * 0.08),
                 3.2 + index * 0.5,
                 0.05 + index * 0.01,
-                (blue, cyan, white, gold)[index],
+                wave_colors[(index + shot) % len(wave_colors)],
                 (0.2 * index, 0.1 * index, 0),
             )
             animate_rotation(ring, end_frame, axis=2, turns=0.18)
@@ -222,12 +336,12 @@ def build_subject(kind, mats, end_frame):
                 (gold, white, cyan, purple)[level],
                 bevel=0.08,
             )
-            block.rotation_euler.z = level * 0.12
-        primary.rotation_euler.z = 0.08
+            block.rotation_euler.z = level * 0.12 + shot * 0.07
+        primary.rotation_euler.z = 0.08 + shot * 0.12
     elif kind == "mathematics":
         primary = add_torus("Geometric core", (0, 0, 0), 2.25, 0.42, cyan)
         cube = add_cube("Rotating polyhedron", (0, 0, 0), (2.4, 2.4, 2.4), purple)
-        cube.rotation_euler = (0.45, 0.5, 0.25)
+        cube.rotation_euler = (0.45 + shot * 0.08, 0.5, 0.25 + shot * 0.1)
         animate_rotation(cube, end_frame, axis=2, turns=1)
         add_sphere("Center point", (0, 0, 0), (0.75, 0.75, 0.75), gold, 3)
     else:
@@ -239,7 +353,7 @@ def build_subject(kind, mats, end_frame):
                 3.2 + index * 0.55,
                 0.055,
                 color,
-                (math.pi / 2, index * 0.45, index * 0.7),
+                (math.pi / 2, index * 0.45 + shot * 0.12, index * 0.7),
             )
             animate_rotation(ring, end_frame, axis=index % 3, turns=1 if index % 2 == 0 else -1)
 
@@ -253,7 +367,9 @@ def create_scene(scene_data, output_path, duration):
 
     prompt = scene_data.get("image_prompt", "")
     motion = scene_data.get("motion_prompt", "")
-    label, kind = focus_for_prompt(f"{prompt} {motion}")
+    _, kind = focus_for_prompt(f"{prompt} {motion}")
+    scene_index = max(1, int(scene_data.get("scene_index", 1)))
+    shot = (scene_index - 1) % 5
     end_frame = max(72, int(duration * 24))
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_WORKBENCH"
@@ -290,9 +406,9 @@ def create_scene(scene_data, output_path, duration):
 
     scene.world.color = (0.004, 0.008, 0.025)
     mats = [material(name, color) for name, color in PALETTE.items()]
-    build_subject(kind, mats, end_frame)
+    build_subject(kind, mats, end_frame, shot)
 
-    random.seed(2026)
+    random.seed(2026 + scene_index * 97)
     stars = []
     for index in range(42):
         x = random.uniform(-8, 8)
@@ -312,19 +428,20 @@ def create_scene(scene_data, output_path, duration):
     bpy.context.view_layer.objects.active = stars[0]
     bpy.ops.object.join()
 
-    add_text(label, (0, -5.2, -4.4), 0.72, mats[4])
-
-    bpy.ops.object.camera_add(location=(0, -19, 3.2))
+    camera_x = 0.45 * math.sin(scene_index * 0.9)
+    camera_z = 3.2 + 0.35 * math.cos(scene_index * 0.75)
+    bpy.ops.object.camera_add(location=(camera_x, -19, camera_z))
     camera = bpy.context.object
     camera.name = "Animated portrait camera"
-    target = Vector((0, 0, -0.4))
+    target = Vector((0.2 * math.sin(scene_index), 0, -0.4))
     direction = target - camera.location
     camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    camera.data.lens = 47
+    camera.data.lens = 47 + (shot % 3) * 2
     scene.camera = camera
     camera.keyframe_insert(data_path="location", frame=1)
-    camera.location.x = 0.35
-    camera.location.y = -17.8
+    camera.location.x = camera_x + 0.45 * math.cos(scene_index * 0.9)
+    camera.location.y = -17.8 - (shot % 2) * 0.35
+    camera.location.z = camera_z + 0.18
     camera.keyframe_insert(data_path="location", frame=end_frame)
     if camera.animation_data and camera.animation_data.action:
         for curve in getattr(camera.animation_data.action, "fcurves", ()):

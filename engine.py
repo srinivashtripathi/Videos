@@ -6,6 +6,8 @@ import math
 import base64
 import asyncio
 import argparse
+import shutil
+import subprocess
 import urllib.parse
 import xml.etree.ElementTree as ET
 from io import BytesIO
@@ -135,6 +137,91 @@ def calibrated_tts_rate(rate: str, duration: float, target_duration: float) -> s
 
 def is_youtube_short_duration(duration: float) -> bool:
     return 0 < duration <= 180
+
+
+def _srt_seconds(timestamp: str) -> float:
+    hours, minutes, seconds = timestamp.replace(",", ".").split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _srt_timestamp(seconds: float) -> str:
+    milliseconds = round(seconds * 1000)
+    hours, milliseconds = divmod(milliseconds, 3_600_000)
+    minutes, milliseconds = divmod(milliseconds, 60_000)
+    whole_seconds, milliseconds = divmod(milliseconds, 1000)
+    return f"{hours:02}:{minutes:02}:{whole_seconds:02},{milliseconds:03}"
+
+
+def prepare_caption_srt(script: str, duration: float, subtitle_path: str = "subs_hi.srt") -> int:
+    if duration <= 0:
+        raise ValueError("Caption duration must be positive.")
+
+    entries = []
+    if os.path.isfile(subtitle_path):
+        with open(subtitle_path, encoding="utf-8-sig") as subtitle_file:
+            raw_subtitles = subtitle_file.read()
+        for block in re.split(r"\r?\n\s*\r?\n", raw_subtitles.strip()):
+            lines = block.splitlines()
+            timing_index = next((i for i, line in enumerate(lines) if "-->" in line), None)
+            if timing_index is None:
+                continue
+            match = re.match(
+                r"\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*"
+                r"(\d{2}:\d{2}:\d{2}[,.]\d{3})",
+                lines[timing_index],
+            )
+            text = re.sub(r"<[^>]+>", "", " ".join(lines[timing_index + 1 :])).strip()
+            if match and text:
+                entries.append(
+                    (_srt_seconds(match.group(1)), _srt_seconds(match.group(2)), text)
+                )
+
+    if entries:
+        phrases = []
+        words = []
+        phrase_start = phrase_end = 0.0
+        for start, end, text in entries:
+            tokens = text.split()
+            if len(tokens) != 1:
+                if words:
+                    phrases.append((phrase_start, phrase_end, " ".join(words)))
+                    words = []
+                phrases.append((start, end, text))
+                continue
+            if not words:
+                phrase_start = start
+            words.extend(tokens)
+            phrase_end = end
+            if len(words) >= 5 or re.search(r"[.!?।,;:]$", tokens[-1]):
+                phrases.append((phrase_start, phrase_end, " ".join(words)))
+                words = []
+        if words:
+            phrases.append((phrase_start, phrase_end, " ".join(words)))
+    else:
+        words = script.split()
+        phrases = []
+        total_weight = sum(max(1, len(word)) for word in words)
+        cursor = 0.0
+        for start_index in range(0, len(words), 5):
+            phrase_words = words[start_index : start_index + 5]
+            weight = sum(max(1, len(word)) for word in phrase_words)
+            end = duration if start_index + 5 >= len(words) else cursor + duration * weight / total_weight
+            phrases.append((cursor, end, " ".join(phrase_words)))
+            cursor = end
+
+    valid_phrases = []
+    for start, end, text in phrases:
+        start = max(0.0, min(start, duration))
+        end = max(start, min(end, duration))
+        if end > start and text:
+            valid_phrases.append((start, end, text))
+
+    with open(subtitle_path, "w", encoding="utf-8") as subtitle_file:
+        for index, (start, end, text) in enumerate(valid_phrases, start=1):
+            subtitle_file.write(
+                f"{index}\n{_srt_timestamp(start)} --> {_srt_timestamp(end)}\n{text}\n\n"
+            )
+    return len(valid_phrases)
 
 
 def parse_env_list(var_name: str, default: str) -> list[str]:
@@ -1565,9 +1652,10 @@ class MediaEngine:
         context=None,
     ) -> tuple[str, str]:
         """Create a real Blender animation or a Manim equation scene."""
-        scene_data = scene_obj if isinstance(scene_obj, dict) else {"image_prompt": str(scene_obj)}
+        scene_data = dict(scene_obj) if isinstance(scene_obj, dict) else {"image_prompt": str(scene_obj)}
         if isinstance(context, str):
             scene_data = {"image_prompt": context, "motion_prompt": context}
+        scene_data["scene_index"] = idx
 
         if scene_data.get("math_formula"):
             from manim_renderer import render_formula_scene
@@ -1670,11 +1758,67 @@ class Assembler:
         return Assembler._cover_fit(clip, CANVAS_SIZE, overscan=1.0).set_duration(scene_dur)
 
     @staticmethod
+    def _burn_subtitles(video_path: str, subtitle_path: str):
+        if not os.path.isfile(subtitle_path) or os.path.getsize(subtitle_path) == 0:
+            return
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg is required to burn Hindi captions into the video.")
+
+        escaped_path = os.path.abspath(subtitle_path).replace("\\", "/")
+        escaped_path = escaped_path.replace(":", "\\:").replace("'", "\\'")
+        style = (
+            "FontName=Noto Sans Devanagari,FontSize=48,PrimaryColour=&H00FFFFFF&,"
+            "OutlineColour=&H80070B17&,BackColour=&HA0070B17&,BorderStyle=3,"
+            "Outline=7,Shadow=0,Alignment=2,MarginL=90,MarginR=90,MarginV=260,WrapStyle=2"
+        )
+        subtitle_filter = f"subtitles=filename='{escaped_path}':force_style='{style}'"
+        temporary_path = f"{video_path}.captioned.mp4"
+        try:
+            result = subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    video_path,
+                    "-vf",
+                    subtitle_filter,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "18",
+                    "-c:a",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    temporary_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+            if result.returncode:
+                detail = (result.stderr or result.stdout or "No FFmpeg output")[-4000:]
+                raise RuntimeError(f"Unable to burn Hindi captions into the video: {detail}")
+            if not os.path.isfile(temporary_path) or os.path.getsize(temporary_path) < 1000:
+                raise RuntimeError("FFmpeg completed without producing the captioned video.")
+            os.replace(temporary_path, video_path)
+        finally:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+
+    @staticmethod
     def render(
         audio_path: str,
         scene_assets: list[tuple[str, str]],
         music_path: str | None = None,
         output_path: str = "final_hindi_short.mp4",
+        subtitle_path: str | None = None,
     ):
         print(f"[Assembler] Stitching {len(scene_assets)} moving scenes into 1080x1920 vertical video...")
         voice = AudioFileClip(audio_path)
@@ -1719,6 +1863,8 @@ class Assembler:
             bgm.close()
         for c in clips:
             c.close()
+        if subtitle_path:
+            Assembler._burn_subtitles(output_path, subtitle_path)
         print(f"[Done] Saved 1-minute moving Hindi Short to: {output_path}")
 
 
@@ -1812,6 +1958,8 @@ async def main():
 
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
+    caption_count = prepare_caption_srt(enriched["script"], dur)
+    print(f"[Captions] Prepared {caption_count} word-timed Hindi caption beats.")
 
     # 5. Render every visual scene locally with Blender or Manim.
     assets = []
@@ -1825,7 +1973,12 @@ async def main():
 
     # 6. Assemble Exact 1-Minute 1080x1920 Moving Short
     if assets:
-        Assembler.render(audio_file, assets, output_path="final_hindi_short.mp4")
+        Assembler.render(
+            audio_file,
+            assets,
+            output_path="final_hindi_short.mp4",
+            subtitle_path="subs_hi.srt",
+        )
 
 
 if __name__ == "__main__":

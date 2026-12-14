@@ -28,6 +28,7 @@ def render_blender_scene(
     scene_data = {
         "image_prompt": str(scene_data.get("image_prompt", "")),
         "motion_prompt": str(scene_data.get("motion_prompt", "")),
+        "scene_index": int(scene_data.get("scene_index", 1)),
     }
 
     try:
