@@ -26,7 +26,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick libcairo2-dev libpango1.0-dev \
+          sudo apt-get install -y ffmpeg imagemagick libegl1 libcairo2-dev libpango1.0-dev \
             pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
             dvisvgm fonts-noto-core blender
 
