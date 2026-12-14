@@ -31,8 +31,24 @@ from moviepy.editor import (
 import moviepy.video.fx.all as vfx
 import moviepy.audio.fx.all as afx
 
-CLAUDE_JSON_MAX_TOKENS = 8192
+CLAUDE_JSON_MAX_TOKENS = 16384
 CLAUDE_SELECTOR_MAX_TOKENS = 1024
+SCULTA_SOURCE_RULES = (
+    "For every non-mathematical scene, include 'sculta_geometry' and 'bonedry_motion' as plain "
+    "source strings (never Python, shell commands, markdown fences, or comments). Build an original "
+    "anime-inspired clay diorama with a clear hero, detailed story props, and a part named 'stage'. "
+    "Use 8-24 uniquely named Sculta-Pipe parts, one assignment per line, using only box, sphere, "
+    "icosphere, cyl, cone, torus, move, rot, scale, mat, bevel, and subsurf. Keep coordinates in "
+    "meters, the character around 1.6-1.9 m tall, and matte clay materials with distinct hand-painted "
+    "colors. Avoid text, logos, and external assets. In BoneDry-Pipe, start with "
+    "rig = assembly | rig_from_parts(root=\"stage\",name=\"story\") and connect every other geometry "
+    "part exactly once with a named joint(...,parent=\"...\",child=\"...\",type=\"fixed\" or "
+    "\"hinge\",anchor=(...),axis=(...)). Animate a story-specific action with "
+    "clip = rig | animate(name=\"beat\",duration=5,fps=12,loop=false), then actuate at least one "
+    "hinge joint and finish with lint(swept_collision=false). Use one joint declaration per line. "
+    "All joint references must use geometry part names; all actuate references must use declared "
+    "hinge names. Do not use load, import, export, file, network, or process operations."
+)
 CLAYMATION_STYLE = (
     "Original anime-inspired claymation: expressive anime silhouettes and facial features sculpted "
     "from tactile modeling clay, visible soft fingerprints and gentle surface irregularities, matte "
@@ -1021,7 +1037,8 @@ class ClaudeHealer:
             f"{action} the script while preserving its immediate hook, one central question, 5-7-second reveal rhythm, "
             f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
             f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
-            f"'image_prompt' and 'motion_prompt'). Keep all scene prompts in this consistent style: "
+            f"'image_prompt' and 'motion_prompt'; non-math scenes also need Sculta and BoneDry source strings). "
+            f"Preserve every existing geometry and motion source exactly. Keep all scene prompts in this consistent style: "
             f"{CLAYMATION_STYLE} Animate as expressive anime-inspired, frame-by-frame clay stop motion "
             f"with readable poses and purposeful camera movement, not smooth generic CGI. Preserve "
             f"'youtube_title', 'youtube_description', "
@@ -1033,14 +1050,36 @@ class ClaudeHealer:
             max_tokens=CLAUDE_JSON_MAX_TOKENS,
             messages=[{"role": "user", "content": prompt}],
         )
-        return clean_json_response(anthropic_response_text(res))
+        calibrated = clean_json_response(anthropic_response_text(res))
+        if isinstance(calibrated, dict) and isinstance(data.get("scenes"), list):
+            calibrated["scenes"] = data["scenes"]
+        return calibrated
+
+    def repair_scene_sources(self, scene: dict, trace: str) -> dict:
+        prompt = (
+            "Repair this one invalid animated scene for a video engine. Return ONLY raw JSON with "
+            "the keys 'sculta_geometry' and 'bonedry_motion'. Do not return Python or markdown. "
+            f"{SCULTA_SOURCE_RULES}\n"
+            f"Scene direction: {json.dumps(scene, ensure_ascii=False)}\n"
+            f"Renderer validation error: {trace}"
+        )
+        response = self.client.messages.create(
+            model=self.model,
+            max_tokens=4096,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        result = clean_json_response(anthropic_response_text(response))
+        if not isinstance(result, dict):
+            raise ValueError("Claude's scene-source repair was not a JSON object.")
+        return result
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
         print(f"[Healer] Patching failure at '{step}'...")
         format_rule = (
             f"Return ONLY valid raw JSON with keys: 'script' (165-185 words natural Hindi in Devanagari, "
             f"no emojis or markdown), 'scenes' (array of {target_scenes} objects, each with 'image_prompt' and "
-            f"'motion_prompt' in English, using this visual style: {CLAYMATION_STYLE}), "
+            f"'motion_prompt' in English, using this visual style: {CLAYMATION_STYLE}; non-math scenes "
+            f"also need 'sculta_geometry' and 'bonedry_motion' source strings), "
             f"'youtube_title' (catchy Hindi/Hinglish title under 85 chars + #Shorts), "
             f"'youtube_description' (2-line Hindi hook + 5 hashtags), and 'youtube_tags' (array of 10 strings)."
             if expect_json
@@ -1579,6 +1618,7 @@ STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
 - "image_prompt": {CLAYMATION_STYLE} Depict the exact story beat with a strong focal subject, readable foreground and background, and a distinct composition. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale; no establishing shot or title card.
 - "motion_prompt": Animate the exact story beat as expressive anime-inspired claymation, using deliberate frame-by-frame poses, readable silhouettes, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
+- "sculta_geometry" and "bonedry_motion": Required for every non-math scene; use these exact engine source formats and safety rules: {SCULTA_SOURCE_RULES}
 - "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
@@ -1612,6 +1652,8 @@ Return ONLY raw JSON with keys:
             "opening naturally. Never add unsupported real-world claims or misleading clickbait. "
             "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
             f"Ensure exactly {n_scenes} scenes follow the script in order, preserving character appearance when characters are present. "
+            f"Preserve each scene's existing 'sculta_geometry' and 'bonedry_motion' strings exactly; do not rewrite or omit them. "
+            f"If a non-math scene has no engine source, add both using these requirements: {SCULTA_SOURCE_RULES} "
             "Preserve or add a concise math_formula in scenes that explain a mathematical or scientific relationship; "
             "use only basic LaTeX operators and safe commands (frac, sqrt, pi, theta, Delta, times, cdot), without "
             "text, input, or custom LaTeX commands. Omit math_formula where it does not help explain the scene. "
@@ -1642,7 +1684,19 @@ Return ONLY raw JSON with keys:
             ],
         )
         try:
-            return clean_json_response(anthropic_response_text(response))
+            result = clean_json_response(anthropic_response_text(response))
+            if (
+                isinstance(result, dict)
+                and isinstance(payload_data.get("scenes"), list)
+                and isinstance(result.get("scenes"), list)
+            ):
+                for original, refined in zip(payload_data["scenes"], result["scenes"]):
+                    if not isinstance(original, dict) or not isinstance(refined, dict):
+                        continue
+                    for source_key in ("sculta_geometry", "bonedry_motion"):
+                        if source_key in original:
+                            refined[source_key] = original[source_key]
+            return result
         except json.JSONDecodeError as parse_error:
             print(
                 "[Tier 2] Claude returned malformed JSON; preserving the unrefined "
@@ -1724,10 +1778,11 @@ class MediaEngine:
         idx: int,
         context=None,
     ) -> tuple[str, str]:
-        """Create a real Blender animation or a Manim equation scene."""
+        """Create a Sculta/BoneDry/Jolteon animation or a Manim equation scene."""
         scene_data = dict(scene_obj) if isinstance(scene_obj, dict) else {"image_prompt": str(scene_obj)}
         if isinstance(context, str):
-            scene_data = {"image_prompt": context, "motion_prompt": context}
+            scene_data["image_prompt"] = context
+            scene_data["motion_prompt"] = context
         scene_data["scene_index"] = idx
 
         if scene_data.get("math_formula"):
@@ -1739,9 +1794,9 @@ class MediaEngine:
             )
             return ("video", math_video)
 
-        from blender_renderer import render_blender_scene
+        from sculta_renderer import render_sculta_scene
 
-        video_path = render_blender_scene(scene_data, f"scene_{idx}.mp4", duration=5)
+        video_path = render_sculta_scene(scene_data, f"scene_{idx}.mp4", duration=5)
         clip = VideoFileClip(video_path)
         try:
             validate_video_clip(clip)
@@ -1965,7 +2020,7 @@ def save_youtube_metadata(enriched: dict, topic: str):
 
 async def main():
     parser = argparse.ArgumentParser(
-        description="Hindi educational Shorts engine with Claude, Blender, Manim, and LaTeX"
+        description="Hindi educational Shorts engine with Claude, Sculta, BoneDry, Jolteon, Manim, and LaTeX"
     )
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument("--list-models", action="store_true", help="Print configured generation tools and exit")
@@ -1977,7 +2032,7 @@ async def main():
         print(json.dumps(
             {
                 "script_generation": f"Claude ({sg.claude_model})",
-                "3d_animation": "Blender EEVEE claymation",
+                "3d_animation": "Sculta + BoneDry + Jolteon anime claymation",
                 "math_animation": "Manim + LaTeX",
             },
             indent=2,
@@ -1993,7 +2048,35 @@ async def main():
     base = sg.safe_call(brain.draft_hindi_viral, "Tier-1 Hindi Script", topic, expect_json=True, topic=topic)
     enriched = sg.safe_call(brain.enrich_cinematics, "Tier-2 Cinematic Enrichment", base, expect_json=True, data=base)
 
-    # 3. Synthesize Hindi Voiceover + Calibrate to ~1 Minute (57–64s)
+    # 3. Validate generated DSL before narration or native rendering.
+    from sculta_renderer import SceneSourceValidationError, validate_scene_sources
+
+    scenes = enriched.get("scenes", [])
+    if not isinstance(scenes, list) or len(scenes) != sg.target_scenes:
+        scene_count = len(scenes) if isinstance(scenes, list) else "an invalid number of"
+        raise RuntimeError(
+            f"Claude returned {scene_count} scenes; expected exactly {sg.target_scenes}."
+        )
+    for scene_index, scene in enumerate(scenes, start=1):
+        if not isinstance(scene, dict):
+            raise RuntimeError(f"Claude returned a non-object scene at index {scene_index}.")
+        if scene.get("math_formula"):
+            continue
+        try:
+            validate_scene_sources(scene)
+        except SceneSourceValidationError as error:
+            print(f"[Scene {scene_index}] Repairing invalid Sculta/BoneDry source: {error}")
+            repaired = sg.healer.repair_scene_sources(scene, str(error))
+            scene.update(repaired)
+            try:
+                validate_scene_sources(scene)
+            except SceneSourceValidationError as second_error:
+                raise RuntimeError(
+                    f"Claude's repaired source for scene {scene_index} is still invalid: "
+                    f"{second_error}"
+                ) from second_error
+
+    # 4. Synthesize Hindi Voiceover + Calibrate to ~1 Minute (57–64s)
     audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
     for attempt in range(3):
         probe_audio = AudioFileClip(audio_file)
@@ -2029,14 +2112,13 @@ async def main():
         )
         audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
 
-    # 4. Save YouTube Metadata for youtube_uploader.py
+    # 5. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
     caption_count = prepare_caption_srt(enriched["script"], dur)
     print(f"[Captions] Prepared {caption_count} word-timed Hindi caption beats.")
 
-    # 5. Render every visual scene locally with Blender or Manim.
+    # 6. Render every visual scene with Sculta/BoneDry/Jolteon or Manim.
     assets = []
-    scenes = enriched.get("scenes", [])
     for i, scene_obj in enumerate(scenes):
         asset = MediaEngine.generate_animated_scene(
             scene_obj,
@@ -2044,7 +2126,7 @@ async def main():
         )
         assets.append(asset)
 
-    # 6. Assemble Exact 1-Minute 1080x1920 Moving Short
+    # 7. Assemble Exact 1-Minute 1080x1920 Moving Short
     if assets:
         Assembler.render(
             audio_file,

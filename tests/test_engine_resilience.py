@@ -37,7 +37,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "CLAUDE_API_KEY"):
                 engine.APISafeguardManager()
 
-    def test_blender_scene_render_is_routed_through_renderer_and_validated(self):
+    def test_sculta_scene_render_is_routed_through_renderer_and_validated(self):
         class FakeVideoClip:
             duration = 5
             w = 720
@@ -57,7 +57,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         clip = FakeVideoClip("scene_1.mp4")
         scene = {"image_prompt": "A planet", "motion_prompt": "A moon orbits", "scene_index": 1}
         with (
-            patch("blender_renderer.render_blender_scene", return_value="scene_1.mp4") as render,
+            patch("sculta_renderer.render_sculta_scene", return_value="scene_1.mp4") as render,
             patch("engine.VideoFileClip", return_value=clip),
         ):
             result = engine.MediaEngine.generate_animated_scene(scene, 1)
@@ -66,7 +66,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         render.assert_called_once_with(scene, "scene_1.mp4", duration=5)
         self.assertTrue(clip.closed)
 
-    def test_blender_scene_rejects_motionless_render(self):
+    def test_sculta_scene_rejects_motionless_render(self):
         clip = SimpleNamespace(
             duration=5,
             w=720,
@@ -75,7 +75,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             close=Mock(),
         )
         with (
-            patch("blender_renderer.render_blender_scene", return_value="scene_1.mp4"),
+            patch("sculta_renderer.render_sculta_scene", return_value="scene_1.mp4"),
             patch("engine.VideoFileClip", return_value=clip),
         ):
             with self.assertRaisesRegex(ValueError, "no discernible motion"):
@@ -83,10 +83,10 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         clip.close.assert_called_once()
 
-    def test_formula_scene_uses_manim_without_invoking_blender(self):
+    def test_formula_scene_uses_manim_without_invoking_sculta(self):
         with (
             patch("manim_renderer.render_formula_scene", return_value="scene_2.mp4") as manim,
-            patch("blender_renderer.render_blender_scene") as blender,
+            patch("sculta_renderer.render_sculta_scene") as sculta,
         ):
             result = engine.MediaEngine.generate_animated_scene(
                 {"math_formula": r"E = mc^2"},
@@ -95,7 +95,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, ("video", "scene_2.mp4"))
         manim.assert_called_once_with(r"E = mc^2", "scene_2.mp4")
-        blender.assert_not_called()
+        sculta.assert_not_called()
 
     def test_anthropic_response_skips_thinking_blocks(self):
         response = SimpleNamespace(
@@ -129,7 +129,14 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
     def test_claude_enrichment_preserves_draft_if_response_json_is_malformed(self):
         draft = {
             "script": "यह एक मौलिक हिंदी विज्ञान कहानी है।",
-            "scenes": [{"image_prompt": "a planet", "motion_prompt": "rotates slowly"}],
+            "scenes": [
+                {
+                    "image_prompt": "a planet",
+                    "motion_prompt": "rotates slowly",
+                    "sculta_geometry": "geometry source",
+                    "bonedry_motion": "motion source",
+                }
+            ],
             "youtube_title": "समय का रहस्य #Shorts",
             "youtube_description": "समय कैसे बदलता है? #Shorts",
             "youtube_tags": ["विज्ञान"],
@@ -332,7 +339,14 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         prompt_texts = []
         output = {
             "script": "एक दिलचस्प कहानी।",
-            "scenes": [{"image_prompt": "anime claymation", "motion_prompt": "stop motion action"}],
+            "scenes": [
+                {
+                    "image_prompt": "anime claymation",
+                    "motion_prompt": "stop motion action",
+                    "sculta_geometry": "geometry source",
+                    "bonedry_motion": "motion source",
+                }
+            ],
             "youtube_title": "दिलचस्प कहानी #Shorts",
             "youtube_description": "एक दिलचस्प कहानी #Shorts",
             "youtube_tags": ["विज्ञान"],
@@ -355,12 +369,16 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         ):
             intelligence = engine.IntelligenceCore(safeguards)
             intelligence.draft_hindi_viral("एक मज़ेदार अंतरिक्ष कहानी")
-            intelligence.enrich_cinematics(output)
+            refined = intelligence.enrich_cinematics(output)
 
         self.assertTrue(all("claymation" in prompt.lower() for prompt in prompt_texts))
         self.assertTrue(all("anime-inspired" in prompt.lower() for prompt in prompt_texts))
         self.assertTrue(all("fingerprints" in prompt.lower() for prompt in prompt_texts))
         self.assertTrue(all("do not imitate" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("sculta-pipe" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("bonedry-pipe" in prompt.lower() for prompt in prompt_texts))
+        self.assertEqual(refined["scenes"][0]["sculta_geometry"], "geometry source")
+        self.assertEqual(refined["scenes"][0]["bonedry_motion"], "motion source")
 
     def test_tts_rate_calibration_targets_duration_and_enforces_safe_bounds(self):
         self.assertEqual(engine.calibrated_tts_rate("+10%", 66.96, 60.5), "+22%")
