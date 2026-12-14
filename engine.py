@@ -176,7 +176,15 @@ class NvidiaBuildHub:
                     },
                     timeout=120,
                 )
-                response.raise_for_status()
+                try:
+                    response.raise_for_status()
+                except requests.HTTPError as error:
+                    detail = getattr(response, "text", "")[:500]
+                    if self.api_key:
+                        detail = detail.replace(self.api_key, "[REDACTED]")
+                    raise RuntimeError(
+                        f"NVIDIA chat returned HTTP {response.status_code}: {detail}"
+                    ) from error
                 content = response.json()["choices"][0]["message"]["content"]
                 if isinstance(content, list):
                     content = "\n".join(
@@ -674,7 +682,7 @@ class APISafeguardManager:
         self.prefs = {
             "text": parse_env_list(
                 "NVIDIA_TEXT_MODELS",
-                "moonshotai/kimi-k2.6",
+                "moonshotai/kimi-k2.6,moonshotai/kimi-k2.5",
             ),
         }
         nvidia_chat_base = os.getenv("NVIDIA_CHAT_BASE_URL", NVIDIA_CHAT_BASE).rstrip("/")
@@ -1200,9 +1208,28 @@ Return ONLY raw JSON with keys:
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
-        return self.sg.nvidia.chat_json(
-            system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
-        )
+        try:
+            return self.sg.nvidia.chat_json(
+                system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
+            )
+        except Exception as error:
+            if not self.claude:
+                raise
+            print(f"[Tier 2] NVIDIA refinement failed ({error}); retrying with Claude...")
+            response = self.claude.messages.create(
+                model=self.sg.claude_model,
+                max_tokens=CLAUDE_JSON_MAX_TOKENS,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": (
+                            f"{system_prompt}\n\nDraft JSON:\n"
+                            f"{json.dumps(payload_data, ensure_ascii=False)}"
+                        ),
+                    }
+                ],
+            )
+            return clean_json_response(anthropic_response_text(response))
 
 
 class MediaEngine:

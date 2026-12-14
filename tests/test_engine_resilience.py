@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import edge_tts
 from PIL import Image
@@ -34,7 +34,10 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             safeguards = engine.APISafeguardManager()
 
         self.assertEqual(safeguards.claude_model, "claude-sonnet-5-5")
-        self.assertEqual(safeguards.prefs["text"], ["moonshotai/kimi-k2.6"])
+        self.assertEqual(
+            safeguards.prefs["text"],
+            ["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"],
+        )
         self.assertNotIn("poll", safeguards.__dict__)
 
     def test_nvidia_kimi_chat_uses_configured_model_and_parses_json(self):
@@ -54,6 +57,82 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["chosen_index"], 1)
         self.assertEqual(post.call_args.args[0], "https://integrate.api.nvidia.com/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k2.6")
+
+    def test_nvidia_chat_error_detail_redacts_api_key(self):
+        response = engine.requests.Response()
+        response.status_code = 410
+        response._content = b"retired test-key"
+        hub = engine.NvidiaBuildHub("test-key", ["moonshotai/kimi-k2.6"], "https://image.test")
+
+        with patch("engine.requests.post", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 410") as error:
+                hub.chat_json("system", "topic", ["moonshotai/kimi-k2.6"])
+
+        self.assertIn("[REDACTED]", str(error.exception))
+        self.assertNotIn("test-key", str(error.exception))
+
+    def test_nvidia_chat_tries_next_configured_kimi_model(self):
+        retired_response = engine.requests.Response()
+        retired_response.status_code = 410
+        retired_response._content = b"model unavailable"
+        fallback_response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "choices": [{"message": {"content": '{"ok": true}'}}],
+            },
+        )
+        hub = engine.NvidiaBuildHub(
+            "test-key",
+            ["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"],
+            "https://image.test",
+        )
+
+        with patch(
+            "engine.requests.post",
+            side_effect=[retired_response, fallback_response],
+        ) as post:
+            result = hub.chat_json(
+                "system",
+                "topic",
+                ["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"],
+            )
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(
+            post.call_args_list[1].kwargs["json"]["model"],
+            "moonshotai/kimi-k2.5",
+        )
+
+    def test_nvidia_enrichment_falls_back_to_claude(self):
+        expected = {
+            "script": "यह एक छोटा हिंदी विज्ञान लेख है।",
+            "scenes": [{"image_prompt": "ice skater", "motion_prompt": "spins"}],
+            "youtube_title": "बर्फ पर घूमने का राज #Shorts",
+            "youtube_description": "घूमने की रफ्तार कैसे बदलती है? #Shorts",
+            "youtube_tags": ["विज्ञान"],
+        }
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(
+                create=lambda **kwargs: SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text=json.dumps(expected))]
+                )
+            )
+        )
+        safeguards = SimpleNamespace(
+            claude_key="claude-key",
+            claude_model="claude-sonnet-5-5",
+            target_scenes=1,
+            nvidia=SimpleNamespace(
+                chat_json=Mock(side_effect=RuntimeError("HTTP 410"))
+            ),
+            prefs={"text": ["moonshotai/kimi-k2.6"]},
+        )
+
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            result = engine.IntelligenceCore(safeguards).enrich_cinematics(expected)
+
+        self.assertEqual(result, expected)
 
     def test_topic_classifier_covers_requested_educational_domains(self):
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
