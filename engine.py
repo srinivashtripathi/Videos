@@ -902,13 +902,13 @@ class WanApiHub:
 
 
 class ClaudeHealer:
-    """Self-healing debugger & 1-minute script duration calibrator."""
+    """Use Claude to repair script data and calibrate narration length."""
 
-    def __init__(self, api_key: str, model: str, nvidia_hub: NvidiaBuildHub, text_models: list[str]):
-        self.client = anthropic.Anthropic(api_key=api_key) if api_key else None
+    def __init__(self, api_key: str, model: str):
+        if not api_key:
+            raise ValueError("CLAUDE_API_KEY is required.")
+        self.client = anthropic.Anthropic(api_key=api_key)
         self.model = model
-        self.nvidia_hub = nvidia_hub
-        self.text_models = text_models
 
     def calibrate_hindi_duration(
         self, data: dict, current_dur: float, min_dur: float, max_dur: float, target_scenes: int
@@ -929,17 +929,12 @@ class ClaudeHealer:
             f"and 'youtube_tags'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
-        if self.client:
-            try:
-                res = self.client.messages.create(
-                    model=self.model,
-                    max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                return clean_json_response(anthropic_response_text(res))
-            except Exception as e:
-                print(f"[Healer] Claude calibrate failed ({e}); trying configured text provider...")
-        return self.nvidia_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
+        res = self.client.messages.create(
+            model=self.model,
+            max_tokens=CLAUDE_JSON_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return clean_json_response(anthropic_response_text(res))
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
         print(f"[Healer] Patching failure at '{step}'...")
@@ -956,113 +951,26 @@ class ClaudeHealer:
             f"Pipeline crashed at '{step}'.\nFaulty Data: {data}\nError: {trace}\n"
             f"Fix the data so the step succeeds. {format_rule}"
         )
-        claude_error = None
-        if self.client:
-            try:
-                res = self.client.messages.create(
-                    model=self.model,
-                    max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                text = anthropic_response_text(res)
-                return clean_json_response(text) if expect_json else text
-            except Exception as e:
-                claude_error = e
-                print(f"[Healer] Direct Claude failed ({e}); using configured text provider...")
-
-        if expect_json:
-            try:
-                return self.nvidia_hub.chat_json("You are an automated JSON pipeline debugger.", prompt, self.text_models)
-            except Exception as fallback_error:
-                raise RuntimeError(
-                    "The pipeline could not repair the generated JSON: "
-                    f"Claude failed ({claude_error}); text fallback failed ({fallback_error})."
-                ) from fallback_error
-        return "Photorealistic 3D CGI fantasy forest, explorer sprinting through glowing foliage, cinematic tracking shot"
+        try:
+            res = self.client.messages.create(
+                model=self.model,
+                max_tokens=CLAUDE_JSON_MAX_TOKENS,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text = anthropic_response_text(res)
+            return clean_json_response(text) if expect_json else text
+        except Exception as error:
+            raise RuntimeError(
+                f"Claude could not repair the failed {step} output: {error}"
+            ) from error
 
 
 class APISafeguardManager:
     def __init__(self):
         self.claude_key = os.getenv("CLAUDE_API_KEY", "")
-        self.nvidia_key = os.getenv("NVIDIA_API_KEY", "")
-        self.fal_key = os.getenv("FAL_KEY", "")
         self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
-        self.kimi_key = os.getenv("KIMI_API_KEY", "")
-        self.flux_key = os.getenv("FLUX_API_KEY", "")
-        self.wan_key = os.getenv("WAN_API_KEY", "")
-
         if not self.claude_key:
             raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
-
-        self.prefs = {
-            "text": parse_env_list(
-                "NVIDIA_TEXT_MODELS",
-                "mistralai/mistral-large-3-675b-instruct-2512",
-            ),
-        }
-        self.nvidia = None
-        if self.nvidia_key:
-            nvidia_chat_base = os.getenv("NVIDIA_CHAT_BASE_URL", NVIDIA_CHAT_BASE).rstrip("/")
-            parsed_chat_base = urllib.parse.urlparse(nvidia_chat_base)
-            if parsed_chat_base.scheme != "https" or not parsed_chat_base.netloc:
-                raise ValueError("NVIDIA_CHAT_BASE_URL must be a valid HTTPS URL.")
-            nvidia_image_endpoint = os.getenv("NVIDIA_IMAGE_ENDPOINT", NVIDIA_IMAGE_ENDPOINT)
-            parsed_image_endpoint = urllib.parse.urlparse(nvidia_image_endpoint)
-            if parsed_image_endpoint.scheme != "https" or not parsed_image_endpoint.netloc:
-                raise ValueError("NVIDIA_IMAGE_ENDPOINT must be a valid HTTPS URL.")
-            nvidia_image_fallback_endpoint = os.getenv(
-                "NVIDIA_IMAGE_FALLBACK_ENDPOINT",
-                NVIDIA_IMAGE_FALLBACK_ENDPOINT,
-            )
-            parsed_image_fallback_endpoint = urllib.parse.urlparse(nvidia_image_fallback_endpoint)
-            if (
-                parsed_image_fallback_endpoint.scheme != "https"
-                or not parsed_image_fallback_endpoint.netloc
-            ):
-                raise ValueError("NVIDIA_IMAGE_FALLBACK_ENDPOINT must be a valid HTTPS URL.")
-            self.nvidia = NvidiaBuildHub(
-                self.nvidia_key,
-                self.prefs["text"],
-                nvidia_image_endpoint,
-                nvidia_chat_base,
-                nvidia_image_fallback_endpoint,
-            )
-        self.text = (
-            KimiApiHub(
-                self.kimi_key,
-                os.getenv("KIMI_MODEL", "kimi-k3.1-pro"),
-                os.getenv("KIMI_API_BASE_URL", KIMI_API_BASE),
-            )
-            if self.kimi_key
-            else self.nvidia
-        )
-        if self.text is None:
-            raise ValueError("CRITICAL: Configure KIMI_API_KEY or NVIDIA_API_KEY for text refinement.")
-        self.flux = (
-            FluxApiHub(
-                self.flux_key,
-                os.getenv("FLUX_API_BASE_URL", FLUX_API_BASE),
-                os.getenv("FLUX_MODEL", FLUX_MODEL),
-                int(os.getenv("FLUX_TIMEOUT_SECONDS", "300")),
-                float(os.getenv("FLUX_POLL_INTERVAL", "1")),
-            )
-            if self.flux_key
-            else None
-        )
-        self.wan = (
-            WanApiHub(
-                self.wan_key,
-                os.getenv("WAN_API_BASE_URL", WAN_API_BASE),
-                os.getenv("WAN_MODEL", WAN_MODEL),
-                int(os.getenv("WAN_TIMEOUT_SECONDS", "1200")),
-                int(os.getenv("WAN_POLL_INTERVAL", "15")),
-            )
-            if self.wan_key
-            else None
-        )
-        self.image = self.flux or self.nvidia
-        if self.image is None:
-            raise ValueError("CRITICAL: Configure FLUX_API_KEY or NVIDIA_API_KEY for keyframe images.")
 
         self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
         self.hindi_rate = os.getenv("HINDI_VOICE_RATE", "+10%")
@@ -1071,13 +979,7 @@ class APISafeguardManager:
         self.max_duration = float(os.getenv("MAX_VIDEO_DURATION", "64"))
         self.target_scenes = int(os.getenv("TARGET_SCENE_COUNT", "11"))
 
-        self.comfy = ComfyUIVideoHub(
-            os.getenv("COMFYUI_BASE_URL", ""),
-            os.getenv("COMFYUI_API_KEY", ""),
-            os.getenv("COMFYUI_WORKFLOW_PATH", "comfyui_ltx_api_workflow.json"),
-        )
-        self.fal = FalVideoHub(self.fal_key)
-        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.text, self.prefs["text"])
+        self.healer = ClaudeHealer(self.claude_key, self.claude_model)
 
     def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
         for attempt in range(retries):
@@ -1466,18 +1368,13 @@ class PeakTrendCrawler:
         chosen_title = shortlist[0]["title"]
         chosen_angle = chosen_title
         try:
-            if sg.claude_key:
-                client = anthropic.Anthropic(api_key=sg.claude_key)
-                res = client.messages.create(
-                    model=sg.claude_model,
-                    max_tokens=CLAUDE_SELECTOR_MAX_TOKENS,
-                    messages=[{"role": "user", "content": selector_prompt}],
-                )
-                picked = clean_json_response(anthropic_response_text(res))
-            else:
-                picked = sg.text.chat_json(
-                    "You are a viral Hindi YouTube Shorts producer.", selector_prompt, sg.prefs["text"]
-                )
+            client = anthropic.Anthropic(api_key=sg.claude_key)
+            res = client.messages.create(
+                model=sg.claude_model,
+                max_tokens=CLAUDE_SELECTOR_MAX_TOKENS,
+                messages=[{"role": "user", "content": selector_prompt}],
+            )
+            picked = clean_json_response(anthropic_response_text(res))
 
             idx = max(0, min(len(shortlist) - 1, int(picked.get("chosen_index", 1)) - 1))
             chosen_title = shortlist[idx]["title"]
@@ -1534,23 +1431,18 @@ YOUTUBE METADATA RULES:
 Return ONLY raw JSON with keys:
 "script", "scenes", "youtube_title", "youtube_description", "youtube_tags"
 """
-        if self.claude:
-            print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
-            res = self.claude.messages.create(
-                model=self.sg.claude_model,
-                max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            return clean_json_response(anthropic_response_text(res))
-
-        return self.sg.text.chat_json(
-            "You are India's top viral Hindi YouTube Shorts storyteller.", prompt, self.sg.prefs["text"]
+        print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
+        res = self.claude.messages.create(
+            model=self.sg.claude_model,
+            max_tokens=CLAUDE_JSON_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
         )
+        return clean_json_response(anthropic_response_text(res))
 
     def enrich_cinematics(self, data: dict, context=None) -> dict:
         payload_data = context if isinstance(context, dict) else data
         n_scenes = self.sg.target_scenes
-        print("[Tier 2] Kimi sharpening the Hindi hook and motion prompts...")
+        print("[Tier 2] Claude refining the Hindi hook and 3D scene prompts...")
         system_prompt = (
             "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
@@ -1576,35 +1468,27 @@ Return ONLY raw JSON with keys:
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
+        response = self.claude.messages.create(
+            model=self.sg.claude_model,
+            max_tokens=CLAUDE_JSON_MAX_TOKENS,
+            messages=[
+                {
+                    "role": "user",
+                    "content": (
+                        f"{system_prompt}\n\nDraft JSON:\n"
+                        f"{json.dumps(payload_data, ensure_ascii=False)}"
+                    ),
+                }
+            ],
+        )
         try:
-            return self.sg.text.chat_json(
-                system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
+            return clean_json_response(anthropic_response_text(response))
+        except json.JSONDecodeError as parse_error:
+            print(
+                "[Tier 2] Claude returned malformed JSON; preserving the unrefined "
+                f"draft instead: {parse_error}"
             )
-        except Exception as error:
-            if not self.claude:
-                raise
-            print(f"[Tier 2] Text refinement failed ({error}); retrying with Claude...")
-            response = self.claude.messages.create(
-                model=self.sg.claude_model,
-                max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": (
-                            f"{system_prompt}\n\nDraft JSON:\n"
-                            f"{json.dumps(payload_data, ensure_ascii=False)}"
-                        ),
-                    }
-                ],
-            )
-            try:
-                return clean_json_response(anthropic_response_text(response))
-            except json.JSONDecodeError as parse_error:
-                print(
-                    "[Tier 2] Claude returned malformed JSON; preserving the unrefined "
-                    f"draft instead: {parse_error}"
-                )
-                return payload_data
+            return payload_data
 
 
 class MediaEngine:
@@ -1678,101 +1562,31 @@ class MediaEngine:
     def generate_animated_scene(
         scene_obj: dict | str,
         idx: int,
-        sg: APISafeguardManager,
-        use_ai_video: bool = True,
-        require_ai_video: bool = False,
         context=None,
     ) -> tuple[str, str]:
-        """Create a photorealistic CGI keyframe and require generated motion when requested."""
+        """Create a real Blender animation or a Manim equation scene."""
+        scene_data = scene_obj if isinstance(scene_obj, dict) else {"image_prompt": str(scene_obj)}
         if isinstance(context, str):
-            img_prompt = context
-            mot_prompt = f"dynamic action motion, {context}, smooth camera movement, floating particles"
-        elif isinstance(scene_obj, dict):
-            img_prompt = scene_obj.get("image_prompt", "photorealistic 3D explorer in a mossy forest")
-            mot_prompt = scene_obj.get("motion_prompt", f"active character movement, {img_prompt}")
-        else:
-            img_prompt = str(scene_obj)
-            mot_prompt = f"active character movement, {img_prompt}"
+            scene_data = {"image_prompt": context, "motion_prompt": context}
 
-        styled_img = (
-            "Photorealistic high-end 3D CGI film frame, believable anatomy and proportions, physically based "
-            "materials, realistic stone, skin, fabric, water and foliage, natural cinematic lighting, "
-            "volumetric atmosphere, lens depth of field, fine texture detail, vertical 9:16. Keep character "
-            "identity, face, outfit and props consistent across scenes. No illustration, anime, text, captions, "
-            "logos, borders or extra characters. "
-            f"Scene details: {img_prompt}"
-        )
-        styled_motion = (
-            "Photorealistic cinematic 3D CGI video, one continuous coherent shot with real-time natural motion. "
-            "Maintain visible, motivated movement throughout the shot: animate the subject with believable weight, "
-            "inertia, balance, facial micro-expressions and physical contact; make the surrounding environment respond "
-            "naturally with moving dust, cloth, hair, water, foliage or debris when present. Use realistic material "
-            "response, natural light, atmospheric depth, cinematic composition and a deliberate smooth camera move. "
-            "Preserve identity and scene geometry. No frozen subjects, slideshow motion, sudden cuts, camera shake, "
-            "morphing, text or logos. "
-            f"Animate this exact story action: {mot_prompt}"
-        )
-
-        if isinstance(scene_obj, dict) and scene_obj.get("math_formula"):
+        if scene_data.get("math_formula"):
             from manim_renderer import render_formula_scene
 
             math_video = render_formula_scene(
-                scene_obj["math_formula"],
+                scene_data["math_formula"],
                 f"scene_{idx}.mp4",
             )
             return ("video", math_video)
 
-        image_hub = getattr(sg, "image", None) or sg.nvidia
-        img_path = image_hub.generate_image(styled_img, f"scene_{idx}.jpg")
+        from blender_renderer import render_blender_scene
 
-        if use_ai_video:
-            wan_hub = getattr(sg, "wan", None)
-            if wan_hub and wan_hub.api_key:
-                try:
-                    wan_video = wan_hub.generate_video(
-                        styled_motion,
-                        img_path,
-                        f"scene_{idx}.mp4",
-                        duration=5,
-                    )
-                    if wan_video:
-                        return ("video", wan_video)
-                except Exception as e:
-                    print(f"[Media] Alibaba Wan 2.6 failed for scene {idx}: {e}; trying configured fallbacks.")
-
-            fal_hub = getattr(sg, "fal", None)
-            if fal_hub and fal_hub.api_key:
-                try:
-                    fal_video = fal_hub.generate_video(
-                        styled_motion,
-                        img_path,
-                        f"scene_{idx}.mp4",
-                        duration=5,
-                    )
-                    if fal_video:
-                        return ("video", fal_video)
-                except Exception as e:
-                    print(f"[Media] Fal Wan 3.0 failed for scene {idx}: {e}; trying ComfyUI/LTX.")
-
-            comfy_hub = getattr(sg, "comfy", None)
-            if comfy_hub and comfy_hub.enabled:
-                try:
-                    comfy_video = comfy_hub.generate_video(
-                        styled_motion,
-                        img_path,
-                        f"scene_{idx}.mp4",
-                    )
-                    if comfy_video:
-                        return ("video", comfy_video)
-                except Exception as e:
-                    print(f"[Media] ComfyUI/LTX failed for scene {idx}: {e}; using animated keyframe.")
-            if require_ai_video:
-                raise RuntimeError(
-                    f"Scene {idx} has no validated moving video from Alibaba Wan, Fal, or ComfyUI/LTX."
-                )
-            print(f"[Media] Scene {idx} falling back to dynamic motion-pan + particles image.")
-
-        return ("image", img_path)
+        video_path = render_blender_scene(scene_data, f"scene_{idx}.mp4", duration=5)
+        clip = VideoFileClip(video_path)
+        try:
+            validate_video_clip(clip)
+        finally:
+            clip.close()
+        return ("video", video_path)
 
 
 class Assembler:
@@ -1932,16 +1746,10 @@ def save_youtube_metadata(enriched: dict, topic: str):
 
 async def main():
     parser = argparse.ArgumentParser(
-        description="Hindi educational Shorts engine with Claude, Kimi, FLUX, Wan, and Manim"
+        description="Hindi educational Shorts engine with Claude, Blender, Manim, and LaTeX"
     )
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
-    parser.add_argument(
-        "--profile",
-        choices=["full-video", "hybrid", "budget"],
-        default="full-video",
-        help="full-video = require AI-generated motion in every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
-    )
-    parser.add_argument("--list-models", action="store_true", help="Print configured AI providers and exit")
+    parser.add_argument("--list-models", action="store_true", help="Print configured generation tools and exit")
     args = parser.parse_args()
 
     sg = APISafeguardManager()
@@ -1949,18 +1757,8 @@ async def main():
     if args.list_models:
         print(json.dumps(
             {
-                "text": (
-                    {"provider": "Kimi", "model": sg.text.model}
-                    if isinstance(sg.text, KimiApiHub)
-                    else {"provider": "NVIDIA Build", "models": sg.prefs["text"]}
-                ),
-                "image": (
-                    {"provider": "Black Forest Labs", "model": sg.flux.model}
-                    if sg.flux
-                    else {"provider": "NVIDIA Build", "endpoint": sg.nvidia.image_endpoint}
-                ),
-                "wan_model": sg.wan.model if sg.wan else None,
-                "video": "Alibaba Wan 2.6, fal.ai, or ComfyUI/LTX",
+                "script_generation": f"Claude ({sg.claude_model})",
+                "3d_animation": "Blender Workbench",
                 "math_animation": "Manim + LaTeX",
             },
             indent=2,
@@ -2015,27 +1813,13 @@ async def main():
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
 
-    # 5. Generate moving scenes (Manim math, Alibaba Wan, then configured fallbacks).
+    # 5. Render every visual scene locally with Blender or Manim.
     assets = []
     scenes = enriched.get("scenes", [])
     for i, scene_obj in enumerate(scenes):
-        if args.profile == "full-video":
-            use_video = True
-        elif args.profile == "hybrid":
-            use_video = i < 4
-        else:
-            use_video = False
-
-        asset = sg.safe_call(
-            MediaEngine.generate_animated_scene,
-            f"Scene {i + 1} Animation",
+        asset = MediaEngine.generate_animated_scene(
             scene_obj,
-            expect_json=False,
-            scene_obj=scene_obj,
             idx=i + 1,
-            sg=sg,
-            use_ai_video=use_video,
-            require_ai_video=args.profile == "full-video",
         )
         assets.append(asset)
 

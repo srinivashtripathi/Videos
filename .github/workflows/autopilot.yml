@@ -9,17 +9,10 @@ on:
         description: 'Optional custom topic (blank = Autopilot crawler)'
         required: false
         default: ''
-      profile:
-        description: 'Video-motion profile'
-        type: choice
-        default: full-video
-        options:
-          - hybrid
-          - full-video
-          - budget
 jobs:
   generate-and-upload:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     permissions:
       contents: read
     steps:
@@ -35,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick libcairo2-dev libpango1.0-dev \
             pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
-            dvisvgm fonts-noto-core
+            dvisvgm fonts-noto-core blender
 
       - name: Install Python Packages
         run: pip install -r requirements.txt
@@ -44,36 +37,15 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          NVIDIA_CHAT_BASE_URL: ${{ vars.NVIDIA_CHAT_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
-          NVIDIA_IMAGE_ENDPOINT: ${{ vars.NVIDIA_IMAGE_ENDPOINT || 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein' }}
-          NVIDIA_TEXT_MODELS: ${{ vars.NVIDIA_TEXT_MODELS || 'mistralai/mistral-large-3-675b-instruct-2512' }}
-          NVIDIA_IMAGE_FALLBACK_ENDPOINT: ${{ vars.NVIDIA_IMAGE_FALLBACK_ENDPOINT || 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b' }}
-          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-          KIMI_MODEL: ${{ vars.KIMI_MODEL || 'kimi-k3.1-pro' }}
-          KIMI_API_BASE_URL: ${{ vars.KIMI_API_BASE_URL || 'https://api.moonshot.ai/v1' }}
-          FLUX_API_KEY: ${{ secrets.FLUX_API_KEY }}
-          FLUX_MODEL: ${{ vars.FLUX_MODEL || 'flux-2-pro-preview' }}
-          FLUX_API_BASE_URL: ${{ vars.FLUX_API_BASE_URL || 'https://api.bfl.ai/v1' }}
-          WAN_API_KEY: ${{ secrets.WAN_API_KEY }}
-          WAN_MODEL: ${{ vars.WAN_MODEL || 'wan2.6-i2v' }}
-          WAN_API_BASE_URL: ${{ vars.WAN_API_BASE_URL || 'https://dashscope-intl.aliyuncs.com' }}
-          WAN_TIMEOUT_SECONDS: ${{ vars.WAN_TIMEOUT_SECONDS || '1200' }}
-          WAN_POLL_INTERVAL: ${{ vars.WAN_POLL_INTERVAL || '15' }}
-          COMFYUI_BASE_URL: ${{ secrets.COMFYUI_BASE_URL }}
-          COMFYUI_API_KEY: ${{ secrets.COMFYUI_API_KEY }}
-          COMFYUI_WORKFLOW_PATH: ${{ vars.COMFYUI_WORKFLOW_PATH || 'comfyui_ltx_api_workflow.json' }}
-          FAL_KEY: ${{ secrets.FAL_KEY }}
-          PROFILE: ${{ github.event.inputs.profile || 'full-video' }}
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           if [ -n "$CUSTOM_PROMPT" ]; then
-            python engine.py --profile "$PROFILE" --prompt "$CUSTOM_PROMPT"
+            python engine.py --prompt "$CUSTOM_PROMPT"
           else
-            python engine.py --profile "$PROFILE"
+            python engine.py
           fi
 
-      - name: Upload video to YouTube (private)
+      - name: Upload video to YouTube (public)
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
