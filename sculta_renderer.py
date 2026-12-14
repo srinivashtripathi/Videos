@@ -456,7 +456,7 @@ def render_sculta_scene(
                 jolteon.call("tx", action="reset")
                 setup = (
                     'import("animated.glb",as="stack-visual")\n'
-                    'camera(fov=36) | frame(fill=0.68)\n'
+                    'camera(fov=36) | frame(fill=0.60)\n'
                     f'{helpers["lights"]}'
                 )
                 jolteon.call("eval", code=setup, strict=True)
@@ -469,7 +469,7 @@ def render_sculta_scene(
                         32 * frame / max(1, len(times) - 1)
                     )
                     source = (
-                        f'camera(fov=36) | frame(fill=0.68,az={camera_azimuth:.3f},el=25)\n'
+                        f'camera(fov=36) | frame(fill=0.60,az={camera_azimuth:.3f},el=25)\n'
                         + helpers["pose_code"](tracks, children, frame)
                         + f'\nrender(engine="fast",res={RENDER_SIZE},tone="agx")'
                     )
