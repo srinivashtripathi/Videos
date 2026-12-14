@@ -8,17 +8,28 @@ from blender_renderer import render_blender_scene
 
 
 class BlenderRendererTests(unittest.TestCase):
-    def test_renderer_runs_blender_and_moves_completed_video_into_place(self):
+    def test_renderer_encodes_blender_frames_and_moves_video_into_place(self):
         def fake_blender(command, **kwargs):
-            output_path = Path(command[command.index("--output") + 1])
-            output_path.write_bytes(b"b" * 30000)
+            frame_prefix = command[command.index("--output") + 1]
+            for frame_number in range(1, 121):
+                Path(f"{frame_prefix}{frame_number:04d}.png").write_bytes(b"png")
             return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+        def fake_ffmpeg(command, **kwargs):
+            Path(command[-1]).write_bytes(b"m" * 30000)
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+        def fake_run(command, **kwargs):
+            return fake_blender(command, **kwargs) if command[0] == "blender" else fake_ffmpeg(command, **kwargs)
 
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "scene.mp4"
             with (
-                patch("blender_renderer.shutil.which", return_value="blender"),
-                patch("blender_renderer.subprocess.run", side_effect=fake_blender) as run,
+                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
+                patch(
+                    "blender_renderer.subprocess.run",
+                    side_effect=fake_run,
+                ) as run,
             ):
                 result = render_blender_scene(
                     {"image_prompt": "A planet", "motion_prompt": "An orbiting moon"},
@@ -27,21 +38,29 @@ class BlenderRendererTests(unittest.TestCase):
                 )
 
             self.assertEqual(result, str(output_path.resolve()))
-            self.assertEqual(output_path.read_bytes(), b"b" * 30000)
-            self.assertEqual(run.call_args.kwargs["timeout"], 900)
-            self.assertIn("--background", run.call_args.args[0])
-            self.assertIn("--python-exit-code", run.call_args.args[0])
+            self.assertEqual(output_path.read_bytes(), b"m" * 30000)
+            self.assertEqual(run.call_args_list[0].kwargs["timeout"], 900)
+            self.assertEqual(run.call_args_list[1].kwargs["timeout"], 300)
+            self.assertIn("--background", run.call_args_list[0].args[0])
+            self.assertIn("--python-exit-code", run.call_args_list[0].args[0])
+            self.assertIn("libx264", run.call_args_list[1].args[0])
+            self.assertEqual(list(Path(directory).iterdir()), [output_path])
 
     def test_renderer_fails_explicitly_when_blender_is_missing(self):
-        with patch("blender_renderer.shutil.which", return_value=None):
+        with patch("blender_renderer.shutil.which", side_effect=[None]):
             with self.assertRaisesRegex(RuntimeError, "Blender is required"):
+                render_blender_scene({"image_prompt": "A planet"}, "scene.mp4")
+
+    def test_renderer_fails_explicitly_when_ffmpeg_is_missing(self):
+        with patch("blender_renderer.shutil.which", side_effect=["blender", None]):
+            with self.assertRaisesRegex(RuntimeError, "FFmpeg is required"):
                 render_blender_scene({"image_prompt": "A planet"}, "scene.mp4")
 
     def test_renderer_reports_blender_errors_and_cleans_temporary_files(self):
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "scene.mp4"
             with (
-                patch("blender_renderer.shutil.which", return_value="blender"),
+                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
                 patch(
                     "blender_renderer.subprocess.run",
                     return_value=SimpleNamespace(

@@ -264,11 +264,7 @@ def create_scene(scene_data, output_path, duration):
     scene.frame_start = 1
     scene.frame_end = end_frame
     scene.render.image_settings.color_mode = "RGB"
-    scene.render.image_settings.file_format = "FFMPEG"
-    scene.render.ffmpeg.format = "MPEG4"
-    scene.render.ffmpeg.codec = "H264"
-    scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
-    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    scene.render.image_settings.file_format = "PNG"
     scene.render.filepath = output_path
     scene.render.film_transparent = False
     scene.render.resolution_percentage = 100
