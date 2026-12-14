@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -181,20 +182,28 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             "social_sciences",
         )
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("An unexpected fact about bridges"), "general_knowledge")
+        self.assertEqual(
+            engine.PeakTrendCrawler._infer_domain("A funny astronaut story from the space station"),
+            "space_exploration",
+        )
+        self.assertEqual(
+            engine.PeakTrendCrawler._infer_domain("The hilarious history behind an ancient invention"),
+            "history",
+        )
 
-    def test_scheduled_topic_domain_rotates_across_five_subjects(self):
+    def test_scheduled_topic_domain_rotates_across_ten_subjects(self):
         first_run = datetime(2026, 1, 1, 8, tzinfo=timezone.utc)
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}):
             domains = [
                 engine.PeakTrendCrawler._scheduled_topic_domain(
                     first_run + timedelta(hours=12 * slot)
                 )
-                for slot in range(5)
+                for slot in range(10)
             ]
 
         self.assertEqual(
             set(domains),
-            {"mathematics", "science", "social_sciences", "general_knowledge", "history"},
+            set(engine.PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS),
         )
 
     def test_manual_runs_do_not_force_scheduled_subject(self):
@@ -205,24 +214,13 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-    def test_scheduled_run_uses_evergreen_fallback_when_subject_is_missing(self):
+    def test_scheduled_run_uses_evergreen_fallback_when_all_sources_are_empty(self):
         safeguards = SimpleNamespace(claude_key="claude-key", claude_model="claude-sonnet-5-5")
         with (
             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
             patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
-            patch.object(
-                engine.PeakTrendCrawler,
-                "_fetch_google_trends",
-                return_value=[
-                    {
-                        "title": "A notable event from world history",
-                        "source": "news",
-                        "domain": "history",
-                        "base_score": 1.0,
-                    }
-                ],
-            ),
-            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_india", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_trends", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_global", return_value=[]),
             patch.object(engine.PeakTrendCrawler, "_fetch_reddit_velocity", return_value=[]),
             patch.object(
                 engine.PeakTrendCrawler,
@@ -255,6 +253,112 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             [item["domain"] for item in shortlist],
             ["science", "history", "internet_culture", "arts_and_culture"],
         )
+
+    def test_scheduled_topic_preference_does_not_exclude_other_fresh_topics(self):
+        safeguards = SimpleNamespace(claude_key="claude-key", claude_model="claude-sonnet-5-5")
+        candidate = {
+            "title": "A funny historical story about an unexpected invention",
+            "source": "GoogleNews-GB-history",
+            "domain": "history",
+            "base_score": 80,
+        }
+        selector = SimpleNamespace(
+            messages=SimpleNamespace(
+                create=Mock(
+                    return_value=SimpleNamespace(
+                        content=[
+                            SimpleNamespace(
+                                type="text",
+                                text='{"chosen_index": 1, "viral_hindi_angle": "A funny historical angle"}',
+                            )
+                        ]
+                    )
+                )
+            )
+        )
+        with (
+            patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
+            patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_trends", return_value=[candidate]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_google_news_global", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_fetch_reddit_velocity", return_value=[]),
+            patch.object(engine.PeakTrendCrawler, "_scheduled_topic_domain", return_value="mathematics"),
+            patch.object(engine.PeakTrendCrawler, "_save_used_topic"),
+            patch("engine.anthropic.Anthropic", return_value=selector),
+        ):
+            topic = engine.PeakTrendCrawler.get_best_viral_topic(safeguards)
+
+        self.assertIn(candidate["title"], topic)
+
+    def test_global_news_sources_cover_multiple_regions_and_interest_queries(self):
+        response = SimpleNamespace(
+            content=b"<rss><channel><item><title>A sample story - Publisher</title></item></channel></rss>",
+            raise_for_status=Mock(),
+        )
+        with patch("engine.requests.get", return_value=response) as get:
+            candidates = engine.PeakTrendCrawler._fetch_google_news_global()
+
+        self.assertGreaterEqual(get.call_count, 15)
+        self.assertEqual(len(candidates), get.call_count)
+        sources = {candidate["source"] for candidate in candidates}
+        self.assertTrue(any("US" in source for source in sources))
+        self.assertTrue(any("IN" in source for source in sources))
+        self.assertTrue(any("GB" in source for source in sources))
+        self.assertTrue(any("JP" in source for source in sources))
+        self.assertTrue(any("DE" in source for source in sources))
+        self.assertTrue(
+            any(candidate.get("domain") == "space_exploration" for candidate in candidates)
+        )
+        self.assertTrue(any(candidate.get("domain") == "history" for candidate in candidates))
+        queries = [
+            call.kwargs.get("params", {}).get("q", "")
+            for call in get.call_args_list
+            if call.kwargs.get("params")
+        ]
+        self.assertTrue(any("funny history" in query for query in queries))
+        self.assertTrue(any("astronaut" in query for query in queries))
+
+    def test_google_trends_scan_nine_global_regions(self):
+        response = SimpleNamespace(content=b"<rss />", raise_for_status=Mock())
+        with patch("engine.requests.get", return_value=response) as get:
+            engine.PeakTrendCrawler._fetch_google_trends()
+
+        self.assertEqual(
+            {call.kwargs["params"]["geo"] for call in get.call_args_list},
+            {"IN", "US", "GB", "CA", "AU", "JP", "DE", "BR", "MX"},
+        )
+
+    def test_story_prompts_request_original_anime_style(self):
+        prompt_texts = []
+        output = {
+            "script": "एक दिलचस्प कहानी।",
+            "scenes": [{"image_prompt": "anime-inspired", "motion_prompt": "dynamic action"}],
+            "youtube_title": "दिलचस्प कहानी #Shorts",
+            "youtube_description": "एक दिलचस्प कहानी #Shorts",
+            "youtube_tags": ["विज्ञान"],
+        }
+
+        def create_message(**kwargs):
+            prompt_texts.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=json.dumps(output, ensure_ascii=False))]
+            )
+
+        safeguards = SimpleNamespace(
+            claude_key="claude-key",
+            claude_model="claude-sonnet-5-5",
+            target_scenes=1,
+        )
+        with patch(
+            "engine.anthropic.Anthropic",
+            return_value=SimpleNamespace(messages=SimpleNamespace(create=create_message)),
+        ):
+            intelligence = engine.IntelligenceCore(safeguards)
+            intelligence.draft_hindi_viral("एक मज़ेदार अंतरिक्ष कहानी")
+            intelligence.enrich_cinematics(output)
+
+        self.assertTrue(all("anime-inspired" in prompt.lower() for prompt in prompt_texts))
+        self.assertTrue(all("do not imitate" in prompt.lower() for prompt in prompt_texts))
 
     def test_tts_rate_calibration_targets_duration_and_enforces_safe_bounds(self):
         self.assertEqual(engine.calibrated_tts_rate("+10%", 66.96, 60.5), "+22%")

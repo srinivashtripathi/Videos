@@ -45,14 +45,16 @@ def render_formula_scene(formula: str, output_path: str) -> str:
 
 class MathFormulaScene(Scene):
     def construct(self):
-        heading = Text("THE HIDDEN PATTERN", font_size=36, color=BLUE_B)
+        config.background_color = "#100C2C"
+        heading = Text("THE SECRET FORMULA", font_size=36, color="#FF68B2", weight=BOLD)
         heading.to_edge(UP, buff=1.5)
-        equation = MathTex({formula!r}, font_size=72, color=WHITE)
+        equation = MathTex({formula!r}, font_size=72)
+        equation.set_color_by_gradient("#65F4FF", "#FFF2A6", "#FF68B2")
         equation.scale_to_fit_width(config.frame_width - 1)
         equation.move_to(ORIGIN)
         self.play(FadeIn(heading, shift=DOWN * 0.2), run_time=0.8)
         self.play(Write(equation), run_time=2.5)
-        self.play(Circumscribe(equation, color=YELLOW), run_time=1.2)
+        self.play(Circumscribe(equation, color="#65F4FF"), run_time=1.2)
         self.wait(1.5)
 """,
             encoding="utf-8",

@@ -1,8 +1,10 @@
 # Twice-daily YouTube Shorts
 
-The GitHub Actions workflow runs every day at **08:00 and 20:00 UTC** (13:30 and 01:30 India Standard Time). It generates a factual, suspenseful Hindi Short about mathematics, science, social science, general knowledge, or history, then uploads it to YouTube as **public**.
+The GitHub Actions workflow runs every day at **08:00 and 20:00 UTC** (13:30 and 01:30 India Standard Time). It scans Google Trends across India, the US, UK, Canada, Australia, Japan, Germany, Brazil, and Mexico; international Google News RSS feeds; and Reddit communities spanning space, science, history, humor, technology, and human-interest stories. Claude ranks fresh candidates for accurate, broad-audience appeal, including funny space-exploration and historical stories when supported by the sources. Scheduled subject rotations are preferences rather than hard filters, so timely stories from other areas remain eligible.
 
-Claude Sonnet 5.5 creates and refines the script and scene directions. Blender renders procedural 3D motion graphics locally on the GitHub Actions runner; shot-specific compositions, camera moves, and deterministic scene variations keep consecutive visuals from repeating. Mathematical scenes use a fixed Manim + LaTeX renderer. No image- or video-generation API is used. Hindi narration captions are grouped into short timed phrases and burned into the final video by FFmpeg/libass using Noto Sans Devanagari. Generated scene clips are validated for portrait dimensions and visible motion before assembly. The completed MP4 is retained as a workflow artifact.
+Claude Sonnet 5.5 creates and refines an original anime-inspired script and visual direction. Blender renders colorful, cel-shaded procedural 3D scenes with bold outlines and varied shot compositions locally on the GitHub Actions runner; mathematical scenes use a fixed Manim + LaTeX renderer. No image- or video-generation API is used. Hindi narration captions are grouped into short timed phrases and burned into the final video by FFmpeg/libass using Noto Sans Devanagari. Generated scene clips are validated for portrait dimensions and visible motion before assembly. The completed MP4 is retained as a workflow artifact.
+
+Topic ranking and story structure are designed to improve relevance, retention, and shareability; no automated system can guarantee that a video will go viral. The script generator is instructed to keep jokes grounded, avoid misleading clickbait, and distinguish verified facts from dramatization.
 
 ## Required GitHub Actions secrets
 

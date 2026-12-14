@@ -9,11 +9,11 @@ from mathutils import Vector
 
 
 PALETTE = {
-    "cyan": (0.02, 0.72, 0.95, 1),
-    "blue": (0.06, 0.2, 0.72, 1),
-    "gold": (1.0, 0.48, 0.06, 1),
-    "purple": (0.46, 0.12, 0.86, 1),
-    "white": (0.82, 0.93, 1.0, 1),
+    "cyan": (0.04, 0.88, 1.0, 1),
+    "blue": (0.12, 0.3, 0.95, 1),
+    "gold": (1.0, 0.68, 0.12, 1),
+    "purple": (0.72, 0.2, 0.94, 1),
+    "white": (1.0, 0.91, 0.82, 1),
 }
 
 
@@ -387,12 +387,16 @@ def create_scene(scene_data, output_path, duration):
     scene.view_settings.view_transform = "Standard"
 
     shading = scene.display.shading
-    shading.light = "STUDIO"
+    shading.light = "FLAT"
     shading.color_type = "MATERIAL"
     shading.background_type = "WORLD"
-    shading.show_shadows = True
+    shading.show_shadows = False
     shading.show_cavity = True
     shading.cavity_type = "BOTH"
+    if hasattr(shading, "show_object_outline"):
+        shading.show_object_outline = True
+    if hasattr(shading, "object_outline_color"):
+        shading.object_outline_color = (0.025, 0.015, 0.075)
     if hasattr(shading, "cavity_ridge_factor"):
         shading.cavity_ridge_factor = 1.4
     if hasattr(shading, "cavity_valley_factor"):

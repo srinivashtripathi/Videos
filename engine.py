@@ -8,6 +8,7 @@ import asyncio
 import argparse
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 import xml.etree.ElementTree as ET
 from io import BytesIO
@@ -1093,20 +1094,24 @@ class APISafeguardManager:
 
 class PeakTrendCrawler:
     """
-    Multi-source topic discovery focused on mathematics, science, social science,
-    general knowledge, and history.
+    Global topic discovery across current trends, news, and community discussion.
     """
 
     NICHE_ANCHOR = (
-        "accurate, fascinating educational stories about mathematics, science, social science, "
-        "general knowledge, and world or Indian history; explainable facts with a compelling story"
+        "globally relevant, accurate, entertaining stories spanning science, space exploration, "
+        "history, human behavior, technology, culture, humor, and everyday life"
     )
     SCHEDULED_FALLBACK_TOPICS = {
-        "mathematics": "गणित में शून्य से भाग देना क्यों संभव नहीं है?",
-        "science": "आसमान नीला क्यों दिखाई देता है?",
-        "social_sciences": "समाजों में पैसा और भरोसा कैसे विकसित हुए?",
-        "general_knowledge": "कुछ देशों में सड़क पर बाईं ओर गाड़ी क्यों चलाते हैं?",
-        "history": "कागज़ ने दुनिया के इतिहास को कैसे बदल दिया?",
+        "mathematics": "शून्य से भाग देने पर गणित क्यों टूट जाता है?",
+        "science": "ऑक्टोपस के तीन दिल और नीला खून क्यों है?",
+        "space_exploration": "अंतरिक्ष में पानी की बूँदें तैरकर विशाल गोले जैसी क्यों बन जाती हैं?",
+        "social_sciences": "लोग अनजान लोगों की मदद करने का फैसला कैसे करते हैं?",
+        "general_knowledge": "दुनिया के कुछ देशों में सड़क की उलटी तरफ़ क्यों चलते हैं?",
+        "history": "इतिहास की सबसे अजीब और मज़ेदार गलतफहमियों में से एक कौन-सी थी?",
+        "technology": "अंतरिक्ष यात्री बिना गुरुत्वाकर्षण के पानी पीते समय क्या अजीब देखते हैं?",
+        "internet_culture": "इंटरनेट पर एक मामूली-सी बात रातोंरात सबको क्यों हँसा देती है?",
+        "arts_and_culture": "दुनिया के अलग-अलग हिस्सों में लोग एक ही चीज़ को बिल्कुल अलग क्यों मनाते हैं?",
+        "human_stories": "एक छोटी-सी मानवीय मदद ने पूरे समुदाय की कहानी कैसे बदल दी?",
     }
     DOMAIN_KEYWORDS = {
         "mathematics": (
@@ -1132,14 +1137,20 @@ class PeakTrendCrawler:
             "planet", "astronomy", "ocean", "climate", "species", "animal", "nature", "wildlife",
             "environment", "earthquake", "volcano",
         ),
+        "space_exploration": (
+            "space", "space exploration", "astronaut", "spaceflight", "space flight", "space station",
+            "space mission", "rocket launch", "moon landing", "mars rover", "spacex",
+            "artemis mission", "iss",
+        ),
         "technology": (
             "technology", "tech", "artificial intelligence", " ai ", "robot", "robotics", "software",
             "computer", "internet", "cyber", "digital", "app", "startup", "gadget", "invention",
             "inventor", "engineering",
         ),
         "internet_culture": (
-            "viral", "meme", "reddit", "youtube", "tiktok",             "internet culture",
+            "viral", "meme", "reddit", "youtube", "tiktok", "internet culture",
             "social media", "online trend", "streamer", "influencer", "creator",
+            "funny", "hilarious", "absurd", "bizarre",
         ),
         "arts_and_culture": (
             "culture", "cultural", "music", "film", "movie", "art", "artist", "book", "literature",
@@ -1167,6 +1178,7 @@ class PeakTrendCrawler:
         if matches_domain("mathematics"):
             return "mathematics"
         for domain in (
+            "space_exploration",
             "social_sciences",
             "science",
             "technology",
@@ -1186,13 +1198,7 @@ class PeakTrendCrawler:
         current = now or datetime.now(timezone.utc)
         if current.tzinfo is None:
             current = current.replace(tzinfo=timezone.utc)
-        categories = (
-            "mathematics",
-            "science",
-            "social_sciences",
-            "general_knowledge",
-            "history",
-        )
+        categories = tuple(PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS)
         slot = 1 if current.astimezone(timezone.utc).hour >= 14 else 0
         index = (current.astimezone(timezone.utc).date().toordinal() * 2 + slot) % len(categories)
         return categories[index]
@@ -1237,19 +1243,20 @@ class PeakTrendCrawler:
         return float(digits) if digits else 100.0
 
     @staticmethod
-    def _fetch_google_trends(geos=("IN", "US")) -> list[dict]:
-        candidates = []
+    def _fetch_google_trends(geos=("IN", "US", "GB", "CA", "AU", "JP", "DE", "BR", "MX")) -> list[dict]:
         ns = {"ht": "https://trends.google.com/trending/rss"}
-        for geo in geos:
+
+        def fetch_geo(geo):
             try:
-                r = requests.get(
+                response = requests.get(
                     "https://trends.google.com/trending/rss",
                     params={"geo": geo},
                     headers={"User-Agent": "Mozilla/5.0"},
-                    timeout=15,
+                    timeout=10,
                 )
-                r.raise_for_status()
-                root = ET.fromstring(r.content)
+                response.raise_for_status()
+                root = ET.fromstring(response.content)
+                candidates = []
                 for item in root.findall(".//item")[:10]:
                     title_el = item.find("title")
                     if title_el is None or not title_el.text:
@@ -1270,79 +1277,131 @@ class PeakTrendCrawler:
                             "base_score": score,
                         }
                     )
-            except Exception as e:
-                print(f"[Crawler] Google Trends ({geo}) warning: {e}")
-        return candidates
+                return candidates
+            except Exception as error:
+                print(f"[Crawler] Google Trends ({geo}) warning: {error}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=9) as executor:
+            return [
+                candidate
+                for batch in executor.map(fetch_geo, geos)
+                for candidate in batch
+            ]
 
     @staticmethod
-    def _fetch_google_news_india() -> list[dict]:
+    def _fetch_google_news_global() -> list[dict]:
+        geographies = (
+            ("US", "en-US"),
+            ("IN", "en-IN"),
+            ("GB", "en-GB"),
+            ("CA", "en-CA"),
+            ("AU", "en-AU"),
+            ("JP", "ja-JP"),
+            ("DE", "de-DE"),
+            ("BR", "pt-BR"),
+            ("MX", "es-419"),
+        )
         feeds = [
-            ("https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en", "world_and_current_events"),
             (
-                "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=en-IN&gl=IN&ceid=IN:en",
-                "science",
-            ),
-            (
-                "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
-                "technology",
-            ),
-            (
-                "https://news.google.com/rss/search?q=history+OR+archaeology+OR+ancient+civilization&hl=en-IN&gl=IN&ceid=IN:en",
-                "history",
-            ),
-            (
-                "https://news.google.com/rss/search?q=internet+culture+OR+viral+trend+OR+unusual+human+story&hl=en-IN&gl=IN&ceid=IN:en",
-                "internet_culture",
-            ),
+                f"https://news.google.com/rss?hl={language}&gl={geo}&ceid={geo}:en",
+                "global headlines",
+                geo,
+            )
+            for geo, language in geographies
         ]
-        candidates = []
-        for url, feed_domain in feeds:
+        searches = (
+            ("space exploration OR astronaut OR NASA mission OR space station", "space_exploration", ("US", "IN", "GB")),
+            ("funny history OR history meme OR bizarre historical story OR strange historical fact", "history", ("US", "IN", "GB")),
+            ("weird science OR surprising discovery OR strange animal behavior", "science", ("US", "GB")),
+            ("funny human interest story OR unusual people OR uplifting community story", "human_stories", ("US", "IN", "GB")),
+            ("technology invention OR surprising technology story", "technology", ("US", "IN")),
+            ("culture OR food OR language OR unusual tradition", "arts_and_culture", ("IN", "GB")),
+        )
+        for query, domain, regions in searches:
+            for geo, language in geographies:
+                if geo not in regions:
+                    continue
+                feeds.append(
+                    (
+                        "https://news.google.com/rss/search",
+                        domain,
+                        geo,
+                        {"q": query, "hl": language, "gl": geo, "ceid": f"{geo}:en"},
+                    )
+                )
+
+        def fetch_feed(feed):
+            url, feed_domain, geo, *params = feed
             try:
-                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-                r.raise_for_status()
-                root = ET.fromstring(r.content)
-                for idx, item in enumerate(root.findall(".//item")[:6]):
-                    title_el = item.find("title")
-                    if title_el is not None and title_el.text:
-                        clean_title = title_el.text.split(" - ")[0].strip()
-                        candidates.append(
-                            {
-                                "title": clean_title,
-                                "source": f"GoogleNews-IN-{feed_domain}",
-                                "domain": feed_domain,
-                                "base_score": 65.0 - idx * 4.0,
-                            }
-                        )
-            except Exception:
-                continue
-        return candidates
+                response = requests.get(
+                    url,
+                    params=params[0] if params else None,
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=10,
+                )
+                response.raise_for_status()
+                root = ET.fromstring(response.content)
+                items = []
+                for index, item in enumerate(root.findall(".//item")[:6]):
+                    title_element = item.find("title")
+                    if title_element is None or not title_element.text:
+                        continue
+                    title = title_element.text.split(" - ")[0].strip()
+                    candidate = {
+                        "title": title,
+                        "source": f"GoogleNews-{geo}-{feed_domain}",
+                        "base_score": 65.0 - index * 4.0,
+                    }
+                    if feed_domain != "global headlines":
+                        candidate["domain"] = feed_domain
+                    items.append(candidate)
+                return items
+            except Exception as error:
+                print(f"[Crawler] Google News ({geo}/{feed_domain}) warning: {error}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=12) as executor:
+            return [
+                candidate
+                for batch in executor.map(fetch_feed, feeds)
+                for candidate in batch
+            ]
 
     @staticmethod
     def _fetch_reddit_velocity() -> list[dict]:
         subreddits = [
-            ("AskHistorians", 1.35),
-            ("IndianHistory", 1.3),
-            ("history", 1.25),
-            ("science", 1.25),
-            ("space", 1.2),
-            ("technology", 1.15),
-            ("Damnthatsinteresting", 1.2),
-            ("todayilearned", 1.2),
-            ("indiasocial", 1.15),
+            ("space", 1.3),
+            ("SpaceX", 1.2),
+            ("HistoryMemes", 1.35),
+            ("AskHistorians", 1.3),
+            ("history", 1.2),
+            ("science", 1.2),
+            ("todayilearned", 1.3),
+            ("Damnthatsinteresting", 1.25),
+            ("interestingasfuck", 1.15),
+            ("funny", 1.25),
+            ("Unexpected", 1.15),
+            ("AskReddit", 1.1),
+            ("technology", 1.1),
+            ("MildlyInteresting", 1.15),
+            ("MadeMeSmile", 1.1),
             ("UnresolvedMysteries", 1.1),
         ]
-        candidates = []
         now = datetime.now(timezone.utc).timestamp()
         headers = {"User-Agent": "StoryTellersVideoBot/4.0"}
-        for sub, boost in subreddits:
+
+        def fetch_subreddit(subreddit):
+            sub, boost = subreddit
             try:
-                r = requests.get(
+                response = requests.get(
                     f"https://www.reddit.com/r/{sub}/hot.json?limit=5",
                     headers=headers,
-                    timeout=12,
+                    timeout=10,
                 )
-                r.raise_for_status()
-                for post in r.json()["data"]["children"]:
+                response.raise_for_status()
+                candidates = []
+                for post in response.json()["data"]["children"]:
                     d = post["data"]
                     if d.get("stickied") or d.get("over_18"):
                         continue
@@ -1359,18 +1418,26 @@ class PeakTrendCrawler:
                             "base_score": score,
                         }
                     )
-            except Exception:
-                continue
-        return candidates
+                return candidates
+            except Exception as error:
+                print(f"[Crawler] Reddit r/{sub} warning: {error}")
+                return []
+
+        with ThreadPoolExecutor(max_workers=12) as executor:
+            return [
+                candidate
+                for batch in executor.map(fetch_subreddit, subreddits)
+                for candidate in batch
+            ]
 
     @staticmethod
     def get_best_viral_topic(sg: APISafeguardManager) -> str:
-        print("[Crawler] Running Peak Multi-Source Viral Scan (India + Global)...")
+        print("[Crawler] Scanning global trends, news, space/history feeds, and community discussions...")
         used = PeakTrendCrawler._load_used_topics()
 
         raw_pool = (
-            PeakTrendCrawler._fetch_google_trends(("IN", "US"))
-            + PeakTrendCrawler._fetch_google_news_india()
+            PeakTrendCrawler._fetch_google_trends()
+            + PeakTrendCrawler._fetch_google_news_global()
             + PeakTrendCrawler._fetch_reddit_velocity()
         )
 
@@ -1410,46 +1477,39 @@ class PeakTrendCrawler:
             if len(top_pool) == 30:
                 break
 
+        scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
         for item in top_pool:
-            item["final_score"] = item["base_score"]
+            title = item["title"].lower()
+            appeal_bonus = 0
+            if any(term in title for term in ("funny", "hilarious", "absurd", "bizarre", "unexpected")):
+                appeal_bonus += 18
+            if any(term in title for term in ("astronaut", "space", "history", "animal", "human")):
+                appeal_bonus += 8
+            if item["domain"] == scheduled_domain:
+                appeal_bonus += 16
+            item["final_score"] = item["base_score"] + appeal_bonus
 
         top_pool.sort(key=lambda x: x["final_score"], reverse=True)
-        scheduled_domain = PeakTrendCrawler._scheduled_topic_domain()
-        if scheduled_domain:
-            scheduled_candidates = [
-                item for item in top_pool if item["domain"] == scheduled_domain
-            ]
-            if scheduled_candidates:
-                shortlist = PeakTrendCrawler._diverse_shortlist(scheduled_candidates)
-            else:
-                fallback_topic = PeakTrendCrawler.SCHEDULED_FALLBACK_TOPICS[scheduled_domain]
-                print(
-                    f"[Crawler] No trending candidates for scheduled domain {scheduled_domain}; "
-                    "using its evergreen fallback."
-                )
-                PeakTrendCrawler._save_used_topic(fallback_topic)
-                return fallback_topic
-        else:
-            shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
+        shortlist = PeakTrendCrawler._diverse_shortlist(top_pool)
 
         shortlist_text = "\n".join(
             f"{i + 1}. [Domain: {c['domain']} | Source: {c['source']}] {c['title']}"
             for i, c in enumerate(shortlist)
         )
         selector_prompt = (
-            "You select topics for Story Tellers, a factual, entertaining short-story channel. "
-            "Pick the strongest accurate, story-worthy topic from the list for a 60-second Hindi animated Short. "
-            "Prioritize a fresh, specific angle with an instantly understandable mystery, vivid visual potential, "
-            "and a surprising answer supported by reliable facts; do not choose a topic only because it is trending. "
-            "Prioritize mathematics, science, social science, general knowledge, and world or Indian history. "
-            "Prefer the scheduled subject when one is specified, and choose a different subject area across "
-            "scheduled runs. Avoid unrelated internet trends, celebrity gossip, outrage bait, and routine "
-            "political or sports-score headlines. "
-            "Do not invent facts or promise a revelation the evidence cannot deliver. Give a compelling angle "
-            "that clearly distinguishes confirmed facts from dramatization.\n"
-            f"Scheduled subject focus: {scheduled_domain or 'manual run; choose the best educational topic'}.\n"
+            "You are the global trend editor for an entertaining, factual short-video channel. "
+            "Choose the strongest topic for a one-minute Hindi animated story from candidates gathered across "
+            "multiple countries, news feeds, and online communities. Optimize for human interest and shareability: "
+            "an immediately understandable curiosity gap, vivid visual potential, surprise, emotional warmth, "
+            "playful humor, or a delightful real-world oddity. Give funny space exploration and amusing historical "
+            "episodes a strong chance when the source supports them. Also welcome science, nature, technology, "
+            "human behavior, culture, everyday mysteries, and uplifting or extraordinary human stories. "
+            "Prefer a specific, timely topic with a factual payoff over generic clickbait or a topic chosen only "
+            "for raw popularity. Avoid graphic tragedy, harassment, humiliation, partisan outrage, and celebrity "
+            "gossip. Never invent or embellish facts; distinguish documented facts from clearly signaled comedy.\n"
+            f"Scheduled topic preference (a preference, not a restriction): {scheduled_domain or 'none'}.\n"
             f"Topics:\n{shortlist_text}\n"
-            'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short compelling Hindi story angle"}'
+            'Return ONLY raw JSON: {"chosen_index": 1, "viral_hindi_angle": "short, factual, highly engaging Hindi story angle"}'
         )
 
         chosen_title = shortlist[0]["title"]
@@ -1489,8 +1549,8 @@ class IntelligenceCore:
 
         n_scenes = self.sg.target_scenes
         prompt = f"""
-You are the Hindi story writer for Story Tellers, a channel sharing fascinating stories from history, science, technology, nature, internet culture, arts, and human experience.
-Create an original, ADDICTIVE, suspenseful, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
+You are the Hindi story writer for Story Tellers, a global channel sharing entertaining, factual stories about science, space exploration, history, technology, nature, culture, humor, and human experience.
+Create an original, highly engaging, suspenseful, fast-paced 1-MINUTE Hindi voiceover script + {n_scenes} animated action scenes for:
 TOPIC: {topic}
 
 STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
@@ -1502,11 +1562,12 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 6. Suspense and clarity: Hold the strongest supported explanation until the final third, while giving enough clues to make it fair. Use concrete sensory details, remove filler and repetition, and keep the story understandable on first listen.
 7. Payoff and loop: Answer the opening question clearly, then end with a short phrase or image that connects naturally back to the opening without withholding the promised answer.
 8. Accuracy: Treat factual history, science, and current events responsibly. Do not invent dates, quotes, discoveries, or other real-world facts, and never present fiction as verified news. Keep established facts distinct from any clearly framed dramatization.
+9. Human appeal: Make the story accessible to a curious general audience. When the verified topic allows it, use light observational humor, an unexpected human detail, a playful contrast, or an uplifting moment; never force jokes into tragedy or misrepresent real people.
 
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
-- "image_prompt": Photorealistic, high-end 3D CGI film frame with believable anatomy, physically based materials, realistic surfaces, natural light and atmospheric depth, vertical 9:16. Scene 1 is the opening frame: show the hook instantly with a clear focal subject, readable expression or striking scale, and strong foreground/background contrast; no establishing shot or title card.
-- "motion_prompt": Depict the exact story beat as continuous, lifelike 3D motion with believable weight, momentum, contact, and environmental response. Move characters and surroundings (for example cloth, dust, water, foliage, or machinery when present) and specify one purposeful camera move. No frozen subjects, slideshow motion, sudden cuts, or morphing.
+- "image_prompt": Original anime-inspired cinematic 3D illustration, cel-shaded materials, bold clean ink-like contours, expressive faces and silhouettes, dynamic manga-inspired framing, vibrant color design, atmospheric depth, vertical 9:16. Keep the visual language consistent across scenes and use a distinct, readable composition for each beat. Do not imitate a named studio, artist, franchise, or existing character. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale and strong foreground/background contrast; no establishing shot or title card.
+- "motion_prompt": Depict the exact story beat as expressive, continuous anime-inspired 3D action with readable poses, purposeful anticipation and follow-through, believable weight and environmental response. Move characters and surroundings (for example hair, clothing, dust, water, foliage, or machinery when present) and specify one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, or morphing.
 - "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
@@ -1531,7 +1592,7 @@ Return ONLY raw JSON with keys:
         n_scenes = self.sg.target_scenes
         print("[Tier 2] Claude refining the Hindi hook and 3D scene prompts...")
         system_prompt = (
-            "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
+            "You are a suspense-story editor and anime-inspired animation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
             "start on the most intriguing supported detail, and build around one easy-to-follow viewer question. "
             "Plant clues before reveals and deliver a new clue or mini-payoff every 5-7 seconds; each reveal must be "
@@ -1545,11 +1606,12 @@ Return ONLY raw JSON with keys:
             "text, input, or custom LaTeX commands. Omit math_formula where it does not help explain the scene. "
             "Make scene 1 a scroll-stopping vertical opening frame that visualizes the spoken hook immediately, with a clear "
             "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
-            "Make every English image_prompt a photorealistic high-end 3D CGI film frame with physically based materials, "
-            "lifelike surfaces, natural lighting, atmospheric depth, and consistent character appearance. "
-            "Make every motion_prompt a continuous, lifelike 3D action with believable weight, momentum, contact, "
-            "moving surroundings, and a purposeful camera move. Avoid frozen subjects, slideshow motion, morphing, "
-            "text, captions, and logos. "
+            "Make every English image_prompt an original anime-inspired cinematic 3D illustration with cel-shaded materials, "
+            "bold clean ink-like contours, expressive faces and silhouettes, dynamic framing, vibrant colors, and "
+            "consistent character appearance. Do not imitate any named studio, artist, franchise, or existing character. "
+            "Make every motion_prompt expressive anime-inspired 3D action with readable poses, anticipation, follow-through, "
+            "believable weight, moving surroundings, and one purposeful camera move. Use gentle visual comedy only where "
+            "it fits the facts. Avoid frozen subjects, slideshow motion, morphing, text, captions, and logos. "
             "Sharpen the specific, accurate curiosity-gap youtube_title (under 85 characters + #Shorts), concise Hindi "
             "description, and topic-relevant tags; avoid generic or unrelated hashtags. "
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
