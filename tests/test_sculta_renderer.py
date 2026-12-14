@@ -82,6 +82,8 @@ class ScultaRendererTests(unittest.TestCase):
         scene = render.call_args.args[0]
         validate_scene_sources(scene, duration=2, fps=2)
         self.assertEqual(result, "smoke.mp4")
+        self.assertEqual(render.call_args.kwargs["duration"], 2)
+        self.assertEqual(render.call_args.kwargs["fps"], 2)
         for part in ("body", "head", "left_arm", "right_arm", "left_leg", "right_leg"):
             self.assertIn(f"{part} =", scene["sculta_geometry"])
 

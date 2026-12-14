@@ -566,7 +566,7 @@ def _self_test(output_path: str):
             "scene_index": 0,
         },
         output_path,
-        duration=1,
+        duration=2,
         fps=2,
     )
 
