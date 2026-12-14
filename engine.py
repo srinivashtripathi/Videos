@@ -34,13 +34,12 @@ import moviepy.audio.fx.all as afx
 CLAUDE_JSON_MAX_TOKENS = 8192
 CLAUDE_SELECTOR_MAX_TOKENS = 1024
 CLAYMATION_STYLE = (
-    "Original handcrafted stop-motion claymation, like a lovingly sculpted miniature set: "
-    "visible soft modeling-clay fingerprints and gentle surface irregularities, matte colored "
-    "clay, rounded hand-built props, expressive sculpted faces when the story calls for a character, "
-    "warm tactile studio lighting, shallow miniature-set depth of field, and a carefully composed "
-    "vertical 9:16 diorama. Use original designs only; do not imitate any named artist, studio, "
-    "franchise, or existing character. Avoid generic glossy CGI, smooth plastic, flat sketches, "
-    "and text in the image."
+    "Original anime-inspired claymation: expressive anime silhouettes and facial features sculpted "
+    "from tactile modeling clay, visible soft fingerprints and gentle surface irregularities, matte "
+    "hand-painted colors, rounded handmade props, bold readable shapes, dramatic anime framing, warm "
+    "miniature-set lighting, shallow depth of field, and a carefully composed vertical 9:16 diorama. "
+    "Use original designs only; do not imitate any named artist, studio, franchise, or existing "
+    "character. Avoid generic glossy CGI, smooth plastic, flat sketches, and text in the image."
 )
 
 
@@ -1023,8 +1022,9 @@ class ClaudeHealer:
             f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
             f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
             f"'image_prompt' and 'motion_prompt'). Keep all scene prompts in this consistent style: "
-            f"{CLAYMATION_STYLE} Animate as tactile, frame-by-frame stop motion with readable poses and "
-            f"purposeful camera movement, not smooth generic CGI. Preserve 'youtube_title', 'youtube_description', "
+            f"{CLAYMATION_STYLE} Animate as expressive anime-inspired, frame-by-frame clay stop motion "
+            f"with readable poses and purposeful camera movement, not smooth generic CGI. Preserve "
+            f"'youtube_title', 'youtube_description', "
             f"and 'youtube_tags'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
@@ -1578,7 +1578,7 @@ STRICT RULES FOR THE 1-MINUTE HINDI SCRIPT:
 STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
 - "image_prompt": {CLAYMATION_STYLE} Depict the exact story beat with a strong focal subject, readable foreground and background, and a distinct composition. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale; no establishing shot or title card.
-- "motion_prompt": Animate the exact story beat as tactile stop-motion claymation, using deliberate frame-by-frame poses, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
+- "motion_prompt": Animate the exact story beat as expressive anime-inspired claymation, using deliberate frame-by-frame poses, readable silhouettes, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
 - "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
@@ -1603,7 +1603,7 @@ Return ONLY raw JSON with keys:
         n_scenes = self.sg.target_scenes
         print("[Tier 2] Claude refining the Hindi hook and 3D scene prompts...")
         system_prompt = (
-            "You are a suspense-story editor and stop-motion claymation director polishing a Hindi YouTube Short drafted by Claude. "
+            "You are a suspense-story editor and anime-inspired claymation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
             "start on the most intriguing supported detail, and build around one easy-to-follow viewer question. "
             "Plant clues before reveals and deliver a new clue or mini-payoff every 5-7 seconds; each reveal must be "
@@ -1619,7 +1619,7 @@ Return ONLY raw JSON with keys:
             "focal subject and no establishing shot or title card. Make each following shot reveal new story information. "
             f"Make every English image_prompt use this consistent original visual style: {CLAYMATION_STYLE} "
             "Keep each beat concrete, with a strong focal subject and distinct, readable composition. "
-            "Make every motion_prompt tactile, frame-by-frame stop-motion claymation with deliberate poses, "
+            "Make every motion_prompt expressive anime-inspired, frame-by-frame claymation with deliberate poses, "
             "small anticipation and follow-through, moving handmade surroundings, and one purposeful camera move. "
             "Use gentle visual comedy only where it fits the facts. Avoid frozen subjects, slideshow motion, "
             "morphing, generic glossy CGI, text, captions, and logos. "
