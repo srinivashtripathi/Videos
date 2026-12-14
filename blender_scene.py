@@ -131,7 +131,7 @@ def animate_rotation(obj, end_frame, axis=2, turns=1):
 
 
 def stop_motion_frames(end_frame):
-    frames = list(range(1, end_frame + 1, 2))
+    frames = list(range(1, end_frame + 1))
     if frames[-1] != end_frame:
         frames.append(end_frame)
     return frames
@@ -193,13 +193,13 @@ def add_polyline(name, points, mat, thickness=0.025):
     return obj
 
 
-def add_area_light(name, location, target, color, energy, size):
+def add_area_light(name, location, target, color, energy, size, use_shadow=True):
     light_data = bpy.data.lights.new(name=name, type="AREA")
     light_data.energy = energy
     light_data.shape = "DISK"
     light_data.size = size
     light_data.color = color
-    light_data.use_shadow = True
+    light_data.use_shadow = use_shadow
     light = bpy.data.objects.new(name, light_data)
     bpy.context.collection.objects.link(light)
     light.location = location
@@ -235,13 +235,13 @@ def configure_render_engine(scene):
     if hasattr(scene, "eevee"):
         eevee = scene.eevee
         if hasattr(eevee, "taa_render_samples"):
-            eevee.taa_render_samples = 32
+            eevee.taa_render_samples = 8
         if hasattr(eevee, "taa_samples"):
-            eevee.taa_samples = 16
+            eevee.taa_samples = 8
         if hasattr(eevee, "use_raytracing"):
-            eevee.use_raytracing = True
+            eevee.use_raytracing = False
         if hasattr(eevee, "use_fast_gi"):
-            eevee.use_fast_gi = True
+            eevee.use_fast_gi = False
     return "Eevee"
 
 
@@ -456,13 +456,13 @@ def create_scene(scene_data, output_path, duration):
     _, kind = focus_for_prompt(f"{prompt} {motion}")
     scene_index = max(1, int(scene_data.get("scene_index", 1)))
     shot = (scene_index - 1) % 5
-    end_frame = max(72, int(duration * 24))
+    end_frame = max(36, int(duration * 12))
     scene = bpy.context.scene
     render_engine_name = configure_render_engine(scene)
     scene.render.resolution_x = 720
     scene.render.resolution_y = 1280
     scene.render.resolution_percentage = 100
-    scene.render.fps = 24
+    scene.render.fps = 12
     scene.frame_start = 1
     scene.frame_end = end_frame
     scene.render.image_settings.color_mode = "RGB"
@@ -477,10 +477,7 @@ def create_scene(scene_data, output_path, duration):
     scene.view_settings.view_transform = "AgX" if "AgX" in view_transforms else "Standard"
     scene.render.film_transparent = False
     if hasattr(scene.render, "use_motion_blur"):
-        scene.render.use_motion_blur = True
-    if render_engine_name == "Eevee" and hasattr(scene, "eevee"):
-        if hasattr(scene.eevee, "motion_blur_steps"):
-            scene.eevee.motion_blur_steps = 2
+        scene.render.use_motion_blur = False
 
     world = scene.world
     world.use_nodes = True
@@ -512,8 +509,14 @@ def create_scene(scene_data, output_path, duration):
     mats = [material(name, color, textured=True) for name, color in PALETTE.items()]
     primary = build_subject(kind, mats, end_frame, shot)
     add_area_light("Warm cinematic key", (-7, -10, 8), (0, 0, 0), (1.0, 0.78, 0.57), 1500, 7)
-    add_area_light("Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8)
-    add_area_light("Colored rim light", (0, 5, 7), (0, 0, 0), (0.55, 0.38, 1.0), 1900, 5)
+    add_area_light(
+        "Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8,
+        use_shadow=False,
+    )
+    add_area_light(
+        "Colored rim light", (0, 5, 7), (0, 0, 0), (0.55, 0.38, 1.0), 1900, 5,
+        use_shadow=False,
+    )
 
     random.seed(2026 + scene_index * 97)
     stars = []

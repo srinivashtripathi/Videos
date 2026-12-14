@@ -70,7 +70,9 @@ def render_blender_scene(
     script = Path(__file__).with_name("blender_scene.py")
     input_path = output.with_name(f"{output.stem}.scene.json")
     temp_output = output.with_name(f"{output.stem}.part{output.suffix}")
-    frame_count = max(72, max(3, min(8, int(duration))) * 24)
+    scene_duration = max(3, min(8, int(duration)))
+    render_frame_count = scene_duration * 12
+    output_frame_count = scene_duration * 24
     scene_data = scene if isinstance(scene, dict) else {"image_prompt": str(scene)}
     scene_data = {
         "image_prompt": str(scene_data.get("image_prompt", "")),
@@ -103,14 +105,22 @@ def render_blender_scene(
                 "--duration",
                 str(max(3, min(8, int(duration)))),
             ]
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=900,
-                check=False,
-                env=render_environment,
-            )
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                    check=False,
+                    env=render_environment,
+                )
+            except subprocess.TimeoutExpired as error:
+                detail = (error.stderr or error.stdout or "No Blender output")[-2000:]
+                raise RuntimeError(
+                    f"Blender Eevee exceeded the 600-second scene render limit "
+                    f"for scene {scene_data['scene_index']}; reduced render settings "
+                    f"and the 12-fps stop-motion frame rate are active. Output: {detail}"
+                ) from error
             if result.returncode:
                 eevee_detail = (result.stderr or result.stdout or "No Blender output")[-3000:]
                 if render_environment["BLENDER_RENDER_ENGINE"].strip().upper() != "CYCLES":
@@ -120,14 +130,20 @@ def render_blender_scene(
                     render_environment["BLENDER_RENDER_ENGINE"] = "CYCLES"
                     for partial_frame in Path(frame_dir).glob("frame_*.png"):
                         partial_frame.unlink()
-                    result = subprocess.run(
-                        command,
-                        capture_output=True,
-                        text=True,
-                        timeout=1800,
-                        check=False,
-                        env=render_environment,
-                    )
+                    try:
+                        result = subprocess.run(
+                            command,
+                            capture_output=True,
+                            text=True,
+                            timeout=900,
+                            check=False,
+                            env=render_environment,
+                        )
+                    except subprocess.TimeoutExpired as error:
+                        raise RuntimeError(
+                            f"Blender Cycles CPU exceeded the 900-second scene render "
+                            f"limit for scene {scene_data['scene_index']}."
+                        ) from error
                     if result.returncode:
                         cycles_detail = (
                             result.stderr or result.stdout or "No Blender output"
@@ -141,9 +157,10 @@ def render_blender_scene(
 
             first_frame = Path(frame_dir) / "frame_0001.png"
             rendered_frames = list(Path(frame_dir).glob("frame_*.png"))
-            if not first_frame.is_file() or len(rendered_frames) < frame_count:
+            if not first_frame.is_file() or len(rendered_frames) < render_frame_count:
                 raise RuntimeError(
-                    f"Blender rendered {len(rendered_frames)} frames; expected {frame_count}."
+                    f"Blender rendered {len(rendered_frames)} frames; "
+                    f"expected {render_frame_count}."
                 )
 
             encode_result = subprocess.run(
@@ -151,11 +168,13 @@ def render_blender_scene(
                     ffmpeg,
                     "-y",
                     "-framerate",
-                    "24",
+                    "12",
                     "-i",
                     str(Path(frame_dir) / "frame_%04d.png"),
+                    "-vf",
+                    "fps=24,scale=720:1280:flags=lanczos",
                     "-frames:v",
-                    str(frame_count),
+                    str(output_frame_count),
                     "-c:v",
                     "libx264",
                     "-pix_fmt",

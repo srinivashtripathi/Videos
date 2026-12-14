@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ class BlenderRendererTests(unittest.TestCase):
             input_path = Path(command[command.index("--input-json") + 1])
             rendered_scene_data.append(json.loads(input_path.read_text(encoding="utf-8")))
             frame_prefix = command[command.index("--output") + 1]
-            for frame_number in range(1, 121):
+            for frame_number in range(1, 61):
                 Path(f"{frame_prefix}{frame_number:04d}.png").write_bytes(b"png")
             return SimpleNamespace(returncode=0, stderr="", stdout="")
 
@@ -54,11 +55,24 @@ class BlenderRendererTests(unittest.TestCase):
 
             self.assertEqual(result, str(output_path.resolve()))
             self.assertEqual(output_path.read_bytes(), b"m" * 30000)
-            self.assertEqual(run.call_args_list[0].kwargs["timeout"], 900)
+            self.assertEqual(run.call_args_list[0].kwargs["timeout"], 600)
             self.assertEqual(run.call_args_list[1].kwargs["timeout"], 300)
             self.assertIn("--background", run.call_args_list[0].args[0])
             self.assertIn("--python-exit-code", run.call_args_list[0].args[0])
             self.assertIn("libx264", run.call_args_list[1].args[0])
+            self.assertEqual(
+                run.call_args_list[1].args[0][
+                    run.call_args_list[1].args[0].index("-framerate") + 1
+                ],
+                "12",
+            )
+            self.assertIn("fps=24,scale=720:1280:flags=lanczos", run.call_args_list[1].args[0])
+            self.assertEqual(
+                run.call_args_list[1].args[0][
+                    run.call_args_list[1].args[0].index("-frames:v") + 1
+                ],
+                "120",
+            )
             self.assertEqual(rendered_scene_data[0]["scene_index"], 4)
             self.assertEqual(
                 rendered_scene_data[0]["hdri_path"],
@@ -97,6 +111,24 @@ class BlenderRendererTests(unittest.TestCase):
             self.assertFalse(output_path.with_name("scene.scene.json").exists())
             self.assertFalse(output_path.with_name("scene.part.mp4").exists())
 
+    def test_renderer_reports_eevee_timeout_without_retrying_cycles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "scene.mp4"
+            with (
+                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
+                patch("blender_renderer._studio_hdri_path", return_value=None),
+                patch(
+                    "blender_renderer.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("blender", 600, stderr="slow frame"),
+                ) as run,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "600-second scene render limit"):
+                    render_blender_scene({"image_prompt": "A planet"}, str(output_path))
+
+            run.assert_called_once()
+            self.assertFalse(output_path.with_name("scene.scene.json").exists())
+            self.assertFalse(output_path.with_name("scene.part.mp4").exists())
+
     def test_renderer_retries_failed_eevee_scene_with_cycles_cpu(self):
         calls = []
 
@@ -106,7 +138,7 @@ class BlenderRendererTests(unittest.TestCase):
                 return SimpleNamespace(returncode=1, stderr="Eevee EGL failure", stdout="")
             if command[0] == "blender":
                 frame_prefix = command[command.index("--output") + 1]
-                for frame_number in range(1, 121):
+                for frame_number in range(1, 61):
                     Path(f"{frame_prefix}{frame_number:04d}.png").write_bytes(b"png")
                 return SimpleNamespace(returncode=0, stderr="", stdout="")
             Path(command[-1]).write_bytes(b"m" * 30000)
