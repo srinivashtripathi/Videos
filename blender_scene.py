@@ -277,8 +277,10 @@ def create_scene(scene_data, output_path, duration):
     shading.show_shadows = True
     shading.show_cavity = True
     shading.cavity_type = "BOTH"
-    shading.cavity_factor = 1.4
-    shading.curvature_ridge_factor = 1.25
+    if hasattr(shading, "cavity_ridge_factor"):
+        shading.cavity_ridge_factor = 1.4
+    if hasattr(shading, "cavity_valley_factor"):
+        shading.cavity_valley_factor = 1.2
     shading.show_specular_highlight = True
     studio_lights = list(bpy.context.preferences.studio_lights)
     if studio_lights:
