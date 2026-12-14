@@ -159,6 +159,55 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, draft)
 
+    def test_scene_source_repair_uses_structured_tool_output(self):
+        repaired = {
+            "sculta_geometry": 'stage = box(0.6,0.6,0.12) | mat("stage",color=(0,0,0),roughness=0.9)\n'
+            'hero = sphere(0.3) | mat("clay",color=(1,0,0),roughness=0.9)',
+            "bonedry_motion": 'rig = assembly | rig_from_parts(root="stage",name="story")',
+        }
+        response = SimpleNamespace(
+            content=[
+                SimpleNamespace(type="tool_use", name="submit_scene", input=repaired),
+            ]
+        )
+        create = Mock(return_value=response)
+        with patch(
+            "engine.anthropic.Anthropic",
+            return_value=SimpleNamespace(messages=SimpleNamespace(create=create)),
+        ):
+            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
+
+        result = healer.repair_scene_sources(
+            {"image_prompt": "A clay astronaut", "unused": "omit me"},
+            "geometry must define 2 to 32 named parts",
+        )
+
+        self.assertEqual(result, repaired)
+        self.assertEqual(
+            create.call_args.kwargs["tool_choice"],
+            {"type": "tool", "name": "submit_scene"},
+        )
+        self.assertEqual(
+            create.call_args.kwargs["tools"][0]["input_schema"]["required"],
+            ["sculta_geometry", "bonedry_motion"],
+        )
+
+    def test_scene_source_repair_rejects_missing_structured_output(self):
+        response = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text='{"sculta_geometry": "partial"}')],
+            stop_reason="end_turn",
+        )
+        with patch(
+            "engine.anthropic.Anthropic",
+            return_value=SimpleNamespace(
+                messages=SimpleNamespace(create=Mock(return_value=response))
+            ),
+        ):
+            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
+
+        with self.assertRaisesRegex(ValueError, "valid submit_scene input"):
+            healer.repair_scene_sources({}, "invalid")
+
     def test_claude_json_repair_surfaces_api_failure(self):
         claude = SimpleNamespace(
             messages=SimpleNamespace(create=Mock(side_effect=RuntimeError("Claude unavailable")))

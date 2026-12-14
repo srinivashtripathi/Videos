@@ -1058,21 +1058,75 @@ class ClaudeHealer:
         return calibrated
 
     def repair_scene_sources(self, scene: dict, trace: str) -> dict:
+        scene_context = {
+            key: scene.get(key)
+            for key in ("image_prompt", "motion_prompt", "sculta_geometry", "bonedry_motion")
+            if scene.get(key) is not None
+        }
         prompt = (
-            "Repair this one invalid animated scene for a video engine. Return ONLY raw JSON with "
-            "the keys 'sculta_geometry' and 'bonedry_motion'. Do not return Python or markdown. "
+            "Repair this one invalid animated scene for a video engine. Submit the result using the "
+            "required submit_scene tool. Preserve the scene direction while returning safe, valid "
+            "Sculta-Pipe geometry and BoneDry-Pipe motion. "
             f"{SCULTA_SOURCE_RULES}\n"
-            f"Scene direction: {json.dumps(scene, ensure_ascii=False)}\n"
+            f"Scene direction and invalid source: {json.dumps(scene_context, ensure_ascii=False)}\n"
             f"Renderer validation error: {trace}"
         )
         response = self.client.messages.create(
             model=self.model,
-            max_tokens=4096,
+            max_tokens=8192,
             messages=[{"role": "user", "content": prompt}],
+            tools=[
+                {
+                    "name": "submit_scene",
+                    "description": "Return the repaired geometry and motion source for this scene.",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "sculta_geometry": {"type": "string"},
+                            "bonedry_motion": {"type": "string"},
+                        },
+                        "required": ["sculta_geometry", "bonedry_motion"],
+                        "additionalProperties": False,
+                    },
+                }
+            ],
+            tool_choice={"type": "tool", "name": "submit_scene"},
         )
-        result = clean_json_response(anthropic_response_text(response))
-        if not isinstance(result, dict):
-            raise ValueError("Claude's scene-source repair was not a JSON object.")
+        content = (
+            response.get("content", [])
+            if isinstance(response, dict)
+            else getattr(response, "content", [])
+        )
+        result = next(
+            (
+                block.get("input") if isinstance(block, dict) else getattr(block, "input", None)
+                for block in content or []
+                if (
+                    (block.get("type") if isinstance(block, dict) else getattr(block, "type", None))
+                    == "tool_use"
+                    and (
+                        block.get("name")
+                        if isinstance(block, dict)
+                        else getattr(block, "name", None)
+                    )
+                    == "submit_scene"
+                )
+            ),
+            None,
+        )
+        if not isinstance(result, dict) or not all(
+            isinstance(result.get(key), str) and result[key].strip()
+            for key in ("sculta_geometry", "bonedry_motion")
+        ):
+            stop_reason = (
+                response.get("stop_reason")
+                if isinstance(response, dict)
+                else getattr(response, "stop_reason", None)
+            )
+            raise ValueError(
+                "Claude's scene-source repair did not return valid submit_scene input "
+                f"(stop_reason={stop_reason!r})."
+            )
         return result
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
