@@ -26,7 +26,8 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick libegl1 libcairo2-dev libpango1.0-dev \
+          sudo apt-get install -y ffmpeg imagemagick libegl1 libegl-mesa0 libgl1-mesa-dri \
+            libcairo2-dev libpango1.0-dev \
             pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
             dvisvgm fonts-noto-core blender
 
@@ -37,6 +38,9 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
+          BLENDER_RENDER_ENGINE: EEVEE
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           if [ -n "$CUSTOM_PROMPT" ]; then

@@ -1,6 +1,7 @@
 import argparse
 import json
 import math
+import os
 import random
 import sys
 
@@ -26,9 +27,36 @@ def arguments():
     return parser.parse_args(values)
 
 
-def material(name, color):
+def material(name, color, roughness=0.46, metallic=0.0, textured=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = color
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    nodes.clear()
+    shader = nodes.new("ShaderNodeBsdfPrincipled")
+    shader.inputs["Roughness"].default_value = roughness
+    shader.inputs["Metallic"].default_value = metallic
+    output = nodes.new("ShaderNodeOutputMaterial")
+    links.new(shader.outputs["BSDF"], output.inputs["Surface"])
+    if textured:
+        noise = nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 3.2
+        noise.inputs["Detail"].default_value = 4.0
+        noise.inputs["Roughness"].default_value = 0.72
+        ramp = nodes.new("ShaderNodeValToRGB")
+        rgb = color[:3]
+        ramp.color_ramp.elements[0].position = 0.22
+        ramp.color_ramp.elements[0].color = tuple(channel * 0.62 for channel in rgb) + (1.0,)
+        ramp.color_ramp.elements[1].position = 0.78
+        ramp.color_ramp.elements[1].color = tuple(min(1.0, channel * 1.12) for channel in rgb) + (1.0,)
+        bump = nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.12
+        bump.inputs["Distance"].default_value = 0.065
+        links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+        links.new(ramp.outputs["Color"], shader.inputs["Base Color"])
+        links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        links.new(bump.outputs["Normal"], shader.inputs["Normal"])
     return mat
 
 
@@ -46,8 +74,10 @@ def smooth(obj):
 
 
 def add_sphere(name, location, scale, mat, subdivisions=2):
-    bpy.ops.mesh.primitive_ico_sphere_add(
-        subdivisions=subdivisions,
+    segments = max(16, 16 * 2 ** (subdivisions - 1))
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        segments=segments,
+        ring_count=max(8, segments // 2),
         radius=1,
         location=location,
     )
@@ -157,6 +187,58 @@ def add_polyline(name, points, mat, thickness=0.025):
     bpy.context.collection.objects.link(obj)
     assign_material(obj, mat)
     return obj
+
+
+def add_area_light(name, location, target, color, energy, size):
+    light_data = bpy.data.lights.new(name=name, type="AREA")
+    light_data.energy = energy
+    light_data.shape = "DISK"
+    light_data.size = size
+    light_data.color = color
+    light_data.use_shadow = True
+    light = bpy.data.objects.new(name, light_data)
+    bpy.context.collection.objects.link(light)
+    light.location = location
+    direction = Vector(target) - light.location
+    light.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    return light
+
+
+def configure_render_engine(scene):
+    requested = os.environ.get("BLENDER_RENDER_ENGINE", "EEVEE").strip().upper()
+    if requested not in {"EEVEE", "CYCLES"}:
+        raise ValueError("BLENDER_RENDER_ENGINE must be EEVEE or CYCLES.")
+    available = {
+        item.identifier
+        for item in scene.render.bl_rna.properties["engine"].enum_items
+    }
+    if requested == "CYCLES":
+        if "CYCLES" not in available:
+            raise RuntimeError("This Blender build does not provide the requested Cycles engine.")
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 16
+        scene.cycles.use_denoising = True
+        return "Cycles CPU"
+
+    eevee_engine = next(
+        (identifier for identifier in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE") if identifier in available),
+        None,
+    )
+    if not eevee_engine:
+        raise RuntimeError("This Blender build does not provide the Eevee render engine.")
+    scene.render.engine = eevee_engine
+    if hasattr(scene, "eevee"):
+        eevee = scene.eevee
+        if hasattr(eevee, "taa_render_samples"):
+            eevee.taa_render_samples = 32
+        if hasattr(eevee, "taa_samples"):
+            eevee.taa_samples = 16
+        if hasattr(eevee, "use_raytracing"):
+            eevee.use_raytracing = True
+        if hasattr(eevee, "use_fast_gi"):
+            eevee.use_fast_gi = True
+    return "Eevee"
 
 
 def add_arrow(name, start, finish, mat, radius=0.065):
@@ -372,7 +454,7 @@ def create_scene(scene_data, output_path, duration):
     shot = (scene_index - 1) % 5
     end_frame = max(72, int(duration * 24))
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_WORKBENCH"
+    render_engine_name = configure_render_engine(scene)
     scene.render.resolution_x = 720
     scene.render.resolution_y = 1280
     scene.render.resolution_percentage = 100
@@ -384,33 +466,53 @@ def create_scene(scene_data, output_path, duration):
     scene.render.filepath = output_path
     scene.render.film_transparent = False
     scene.render.resolution_percentage = 100
-    scene.view_settings.view_transform = "Standard"
+    view_transforms = {
+        item.identifier
+        for item in scene.view_settings.bl_rna.properties["view_transform"].enum_items
+    }
+    scene.view_settings.view_transform = "AgX" if "AgX" in view_transforms else "Standard"
+    scene.render.film_transparent = False
+    if hasattr(scene.render, "use_motion_blur"):
+        scene.render.use_motion_blur = True
+    if render_engine_name == "Eevee" and hasattr(scene, "eevee"):
+        if hasattr(scene.eevee, "motion_blur_steps"):
+            scene.eevee.motion_blur_steps = 2
 
-    shading = scene.display.shading
-    shading.light = "FLAT"
-    shading.color_type = "MATERIAL"
-    shading.background_type = "WORLD"
-    shading.show_shadows = False
-    shading.show_cavity = True
-    shading.cavity_type = "BOTH"
-    if hasattr(shading, "show_object_outline"):
-        shading.show_object_outline = True
-    if hasattr(shading, "object_outline_color"):
-        shading.object_outline_color = (0.025, 0.015, 0.075)
-    if hasattr(shading, "cavity_ridge_factor"):
-        shading.cavity_ridge_factor = 1.4
-    if hasattr(shading, "cavity_valley_factor"):
-        shading.cavity_valley_factor = 1.2
-    if hasattr(shading, "show_specular_highlight"):
-        shading.show_specular_highlight = True
-    studio_lights = list(bpy.context.preferences.studio_lights)
-    if studio_lights:
-        preferred = next((light.name for light in studio_lights if light.name == "paint.sl"), None)
-        shading.studio_light = preferred or studio_lights[0].name
+    world = scene.world
+    world.use_nodes = True
+    world_nodes = world.node_tree.nodes
+    world_nodes.clear()
+    world_links = world.node_tree.links
+    camera_background = world_nodes.new("ShaderNodeBackground")
+    camera_background.inputs["Color"].default_value = (0.006, 0.009, 0.028, 1)
+    camera_background.inputs["Strength"].default_value = 0.35
+    if scene_data.get("hdri_path"):
+        environment = world_nodes.new("ShaderNodeTexEnvironment")
+        environment.image = bpy.data.images.load(scene_data["hdri_path"], check_existing=True)
+        environment.image.pack()
+        environment_background = world_nodes.new("ShaderNodeBackground")
+        environment_background.inputs["Strength"].default_value = 0.45
+        world_links.new(environment.outputs["Color"], environment_background.inputs["Color"])
+        light_path = world_nodes.new("ShaderNodeLightPath")
+        mix_backgrounds = world_nodes.new("ShaderNodeMixShader")
+        world_links.new(light_path.outputs["Is Camera Ray"], mix_backgrounds.inputs[0])
+        world_links.new(environment_background.outputs["Background"], mix_backgrounds.inputs[1])
+        world_links.new(camera_background.outputs["Background"], mix_backgrounds.inputs[2])
+        world_surface = mix_backgrounds.outputs["Shader"]
+    else:
+        world_surface = camera_background.outputs["Background"]
+    world_output = world_nodes.new("ShaderNodeOutputWorld")
+    world_links.new(world_surface, world_output.inputs["Surface"])
+    world.color = (0.018, 0.025, 0.075)
 
-    scene.world.color = (0.004, 0.008, 0.025)
-    mats = [material(name, color) for name, color in PALETTE.items()]
-    build_subject(kind, mats, end_frame, shot)
+    mats = [
+        material(name, color, roughness=0.52, metallic=0.08, textured=True)
+        for name, color in PALETTE.items()
+    ]
+    primary = build_subject(kind, mats, end_frame, shot)
+    add_area_light("Warm cinematic key", (-7, -10, 8), (0, 0, 0), (1.0, 0.78, 0.57), 1500, 7)
+    add_area_light("Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8)
+    add_area_light("Colored rim light", (0, 5, 7), (0, 0, 0), (0.55, 0.38, 1.0), 1900, 5)
 
     random.seed(2026 + scene_index * 97)
     stars = []
@@ -441,6 +543,9 @@ def create_scene(scene_data, output_path, duration):
     direction = target - camera.location
     camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
     camera.data.lens = 47 + (shot % 3) * 2
+    camera.data.dof.use_dof = True
+    camera.data.dof.focus_object = primary
+    camera.data.dof.aperture_fstop = 5.6
     scene.camera = camera
     camera.keyframe_insert(data_path="location", frame=1)
     camera.location.x = camera_x + 0.45 * math.cos(scene_index * 0.9)
@@ -454,6 +559,7 @@ def create_scene(scene_data, output_path, duration):
 
     scene.render.use_file_extension = True
     scene.frame_set(1)
+    print(f"[Blender] Rendering physically shaded 3D frames with {render_engine_name}.")
     bpy.ops.render.render(animation=True)
 
 
