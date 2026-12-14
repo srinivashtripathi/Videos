@@ -37,6 +37,11 @@ load_dotenv()
 NVIDIA_CHAT_BASE = "https://integrate.api.nvidia.com/v1"
 NVIDIA_IMAGE_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein"
 NVIDIA_IMAGE_FALLBACK_ENDPOINT = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b"
+KIMI_API_BASE = "https://api.moonshot.ai/v1"
+FLUX_API_BASE = "https://api.bfl.ai/v1"
+FLUX_MODEL = "flux-2-pro-preview"
+WAN_API_BASE = "https://dashscope-intl.aliyuncs.com"
+WAN_MODEL = "wan2.6-i2v"
 CANVAS_SIZE = (1080, 1920)
 USED_TOPICS_FILE = "used_topics.json"
 META_OUTPUT_FILE = "video_meta.json"
@@ -269,6 +274,179 @@ class NvidiaBuildHub:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
         return out_path
+
+
+class KimiApiHub:
+    """Moonshot's official OpenAI-compatible chat completions API."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "kimi-k3.1-pro",
+        base_url: str = KIMI_API_BASE,
+    ):
+        self.api_key = api_key.strip()
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        parsed_base = urllib.parse.urlparse(self.base_url)
+        if (
+            parsed_base.scheme != "https"
+            or parsed_base.hostname not in {"api.moonshot.ai", "api.moonshot.cn"}
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            raise ValueError("KIMI_API_BASE_URL must use an official HTTPS Moonshot API host.")
+
+    def chat_json(self, system_prompt: str, user_payload: str, preferred=None) -> dict:
+        if not self.api_key:
+            raise RuntimeError("KIMI_API_KEY is not configured.")
+        model = self.model
+        response = requests.post(
+            f"{self.base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_payload},
+                ],
+                "stream": False,
+            },
+            timeout=180,
+        )
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as error:
+            detail = getattr(response, "text", "")[:500]
+            detail = detail.replace(self.api_key, "[REDACTED]")
+            raise RuntimeError(
+                f"Kimi API returned HTTP {response.status_code}: {detail}"
+            ) from error
+        content = response.json()["choices"][0]["message"]["content"]
+        if isinstance(content, list):
+            content = "\n".join(
+                item["text"]
+                for item in content
+                if isinstance(item, dict) and isinstance(item.get("text"), str)
+            )
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Kimi response did not contain text.")
+        return clean_json_response(content)
+
+
+class FluxApiHub:
+    """Generate high-quality FLUX images through Black Forest Labs' API."""
+
+    allowed_api_hosts = {"api.bfl.ai", "api.eu.bfl.ai", "api.us.bfl.ai"}
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = FLUX_API_BASE,
+        model: str = FLUX_MODEL,
+        timeout_seconds: int = 300,
+        poll_interval: float = 1.0,
+    ):
+        self.api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
+        self.model = model.strip("/")
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval = poll_interval
+        parsed_base = urllib.parse.urlparse(self.base_url)
+        if (
+            parsed_base.scheme != "https"
+            or parsed_base.hostname not in self.allowed_api_hosts
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            raise ValueError("FLUX_API_BASE_URL must use an official HTTPS BFL API host.")
+
+    @classmethod
+    def _validate_bfl_url(cls, url: str) -> str:
+        parsed = urllib.parse.urlparse(url)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.hostname not in cls.allowed_api_hosts
+        ):
+            raise ValueError("FLUX returned an invalid polling URL.")
+        return url
+
+    @staticmethod
+    def _save_image(image_bytes: bytes, out_path: str) -> str:
+        if len(image_bytes) < 5000:
+            raise ValueError("FLUX image payload was empty or too small.")
+        with Image.open(BytesIO(image_bytes)) as source_image:
+            image = source_image.convert("RGB")
+        temp_path = f"{out_path}.part"
+        try:
+            if image.width < 256 or image.height < 256:
+                raise ValueError(f"Image resolution too small: {image.width}x{image.height}.")
+            image.save(temp_path, format="JPEG", quality=94, optimize=True)
+            os.replace(temp_path, out_path)
+        finally:
+            image.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        return out_path
+
+    def generate_image(self, prompt: str, out_path: str) -> str:
+        if not self.api_key:
+            raise RuntimeError("FLUX_API_KEY is not configured.")
+        print(f"[FLUX] Generating vertical keyframe with {self.model}...")
+        headers = {
+            "x-key": self.api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        response = requests.post(
+            f"{self.base_url}/{self.model}",
+            headers=headers,
+            json={"prompt": prompt, "width": 1024, "height": 1792},
+            timeout=(15, 90),
+        )
+        response.raise_for_status()
+        submission = response.json()
+        polling_url = self._validate_bfl_url(submission.get("polling_url", ""))
+        request_id = submission.get("id")
+        if not request_id:
+            raise ValueError("FLUX did not return a generation request ID.")
+
+        deadline = time.monotonic() + self.timeout_seconds
+        while True:
+            time.sleep(self.poll_interval)
+            poll_response = requests.get(
+                polling_url,
+                headers={"x-key": self.api_key, "Accept": "application/json"},
+                params={"id": request_id},
+                timeout=(15, 60),
+            )
+            poll_response.raise_for_status()
+            result = poll_response.json()
+            status = result.get("status")
+            if status == "Ready":
+                image_url = (result.get("result") or {}).get("sample")
+                parsed_image_url = urllib.parse.urlparse(image_url or "")
+                if (
+                    parsed_image_url.scheme != "https"
+                    or not parsed_image_url.hostname
+                    or not parsed_image_url.hostname.endswith(".bfl.ai")
+                ):
+                    raise ValueError("FLUX completed without a valid HTTPS delivery URL.")
+                image_response = requests.get(image_url, timeout=(15, 120))
+                image_response.raise_for_status()
+                print("[FLUX] Generated image ready.")
+                return self._save_image(image_response.content, out_path)
+            if status in {"Error", "Failed"}:
+                raise RuntimeError(f"FLUX generation failed: {result.get('details', status)}")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"FLUX generation timed out after {self.timeout_seconds} seconds."
+                )
 
 
 class ComfyUIVideoHub:
@@ -583,6 +761,138 @@ class FalVideoHub:
                 os.remove(temp_path)
 
 
+class WanApiHub:
+    """Direct Alibaba Model Studio Wan image-to-video API."""
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = WAN_API_BASE,
+        model: str = WAN_MODEL,
+        timeout_seconds: int = 1200,
+        poll_interval: int = 15,
+    ):
+        self.api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval = poll_interval
+        parsed_base = urllib.parse.urlparse(self.base_url)
+        if (
+            parsed_base.scheme != "https"
+            or not parsed_base.hostname
+            or not parsed_base.hostname.endswith(".aliyuncs.com")
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            raise ValueError("WAN_API_BASE_URL must use an official HTTPS Alibaba Cloud host.")
+
+    @staticmethod
+    def _save_valid_video(video_bytes: bytes, out_path: str) -> str:
+        if len(video_bytes) < 25000:
+            raise ValueError("Wan video payload was empty or too small.")
+        root, extension = os.path.splitext(out_path)
+        temp_path = f"{root}.part{extension or '.mp4'}"
+        clip = None
+        try:
+            with open(temp_path, "wb") as video_file:
+                video_file.write(video_bytes)
+            clip = VideoFileClip(temp_path)
+            validate_video_clip(clip)
+            clip.close()
+            clip = None
+            os.replace(temp_path, out_path)
+            print(f"[Wan] Valid moving clip saved: {out_path}")
+            return out_path
+        finally:
+            if clip is not None:
+                clip.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    def generate_video(
+        self,
+        prompt: str,
+        image_path: str,
+        out_path: str,
+        duration: int = 5,
+    ) -> str | None:
+        if not self.api_key:
+            return None
+
+        with open(image_path, "rb") as image_file:
+            image_data = base64.b64encode(image_file.read()).decode("ascii")
+        input_data = {
+            "prompt": prompt[:1500],
+            "negative_prompt": (
+                "low resolution, low quality, blurry, flicker, frozen subject, slideshow, "
+                "morphing, warped anatomy, extra limbs, text, captions, logos"
+            ),
+            "img_url": f"data:image/jpeg;base64,{image_data}",
+        }
+        request_data = {
+            "model": self.model,
+            "input": input_data,
+            "parameters": {
+                "resolution": "1080P",
+                "duration": max(2, min(15, int(duration))),
+                "prompt_extend": True,
+                "shot_type": "single",
+                "watermark": False,
+            },
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "X-DashScope-Async": "enable",
+        }
+        task_endpoint = (
+            f"{self.base_url}/api/v1/services/aigc/video-generation/video-synthesis"
+        )
+        print(f"[Wan] Submitting image-to-video request ({self.model}, 1080P)...")
+        submission_response = requests.post(
+            task_endpoint,
+            headers=headers,
+            json=request_data,
+            timeout=(15, 90),
+        )
+        submission_response.raise_for_status()
+        submission = submission_response.json()
+        task_id = (submission.get("output") or {}).get("task_id")
+        if not task_id:
+            raise ValueError("Wan API did not return a video task ID.")
+
+        deadline = time.monotonic() + self.timeout_seconds
+        status_url = f"{self.base_url}/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}"
+        while True:
+            status_response = requests.get(status_url, headers=headers, timeout=(15, 60))
+            status_response.raise_for_status()
+            task = status_response.json()
+            output = task.get("output") or {}
+            status = output.get("task_status")
+            if status == "SUCCEEDED":
+                video_url = output.get("video_url")
+                parsed_video_url = urllib.parse.urlparse(video_url or "")
+                if (
+                    parsed_video_url.scheme != "https"
+                    or not parsed_video_url.hostname
+                    or not parsed_video_url.hostname.endswith(".aliyuncs.com")
+                ):
+                    raise ValueError("Wan completed without a valid HTTPS video URL.")
+                video_response = requests.get(video_url, timeout=(15, 180))
+                video_response.raise_for_status()
+                return self._save_valid_video(video_response.content, out_path)
+            if status in {"FAILED", "CANCELED", "UNKNOWN"}:
+                raise RuntimeError(
+                    f"Wan video generation failed: {output.get('message') or output.get('code') or status}"
+                )
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Wan video generation timed out after {self.timeout_seconds} seconds."
+                )
+            time.sleep(self.poll_interval)
+
+
 class ClaudeHealer:
     """Self-healing debugger & 1-minute script duration calibrator."""
 
@@ -698,9 +1008,10 @@ class APISafeguardManager:
         self.nvidia_key = os.getenv("NVIDIA_API_KEY", "")
         self.fal_key = os.getenv("FAL_KEY", "")
         self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+        self.kimi_key = os.getenv("KIMI_API_KEY", "")
+        self.flux_key = os.getenv("FLUX_API_KEY", "")
+        self.wan_key = os.getenv("WAN_API_KEY", "")
 
-        if not self.nvidia_key:
-            raise ValueError("CRITICAL: NVIDIA_API_KEY is missing in .env or GitHub Secrets.")
         if not self.claude_key:
             raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
 
@@ -710,31 +1021,69 @@ class APISafeguardManager:
                 "mistralai/mistral-large-3-675b-instruct-2512",
             ),
         }
-        nvidia_chat_base = os.getenv("NVIDIA_CHAT_BASE_URL", NVIDIA_CHAT_BASE).rstrip("/")
-        parsed_chat_base = urllib.parse.urlparse(nvidia_chat_base)
-        if parsed_chat_base.scheme != "https" or not parsed_chat_base.netloc:
-            raise ValueError("NVIDIA_CHAT_BASE_URL must be a valid HTTPS URL.")
-        nvidia_image_endpoint = os.getenv("NVIDIA_IMAGE_ENDPOINT", NVIDIA_IMAGE_ENDPOINT)
-        parsed_image_endpoint = urllib.parse.urlparse(nvidia_image_endpoint)
-        if parsed_image_endpoint.scheme != "https" or not parsed_image_endpoint.netloc:
-            raise ValueError("NVIDIA_IMAGE_ENDPOINT must be a valid HTTPS URL.")
-        nvidia_image_fallback_endpoint = os.getenv(
-            "NVIDIA_IMAGE_FALLBACK_ENDPOINT",
-            NVIDIA_IMAGE_FALLBACK_ENDPOINT,
+        self.nvidia = None
+        if self.nvidia_key:
+            nvidia_chat_base = os.getenv("NVIDIA_CHAT_BASE_URL", NVIDIA_CHAT_BASE).rstrip("/")
+            parsed_chat_base = urllib.parse.urlparse(nvidia_chat_base)
+            if parsed_chat_base.scheme != "https" or not parsed_chat_base.netloc:
+                raise ValueError("NVIDIA_CHAT_BASE_URL must be a valid HTTPS URL.")
+            nvidia_image_endpoint = os.getenv("NVIDIA_IMAGE_ENDPOINT", NVIDIA_IMAGE_ENDPOINT)
+            parsed_image_endpoint = urllib.parse.urlparse(nvidia_image_endpoint)
+            if parsed_image_endpoint.scheme != "https" or not parsed_image_endpoint.netloc:
+                raise ValueError("NVIDIA_IMAGE_ENDPOINT must be a valid HTTPS URL.")
+            nvidia_image_fallback_endpoint = os.getenv(
+                "NVIDIA_IMAGE_FALLBACK_ENDPOINT",
+                NVIDIA_IMAGE_FALLBACK_ENDPOINT,
+            )
+            parsed_image_fallback_endpoint = urllib.parse.urlparse(nvidia_image_fallback_endpoint)
+            if (
+                parsed_image_fallback_endpoint.scheme != "https"
+                or not parsed_image_fallback_endpoint.netloc
+            ):
+                raise ValueError("NVIDIA_IMAGE_FALLBACK_ENDPOINT must be a valid HTTPS URL.")
+            self.nvidia = NvidiaBuildHub(
+                self.nvidia_key,
+                self.prefs["text"],
+                nvidia_image_endpoint,
+                nvidia_chat_base,
+                nvidia_image_fallback_endpoint,
+            )
+        self.text = (
+            KimiApiHub(
+                self.kimi_key,
+                os.getenv("KIMI_MODEL", "kimi-k3.1-pro"),
+                os.getenv("KIMI_API_BASE_URL", KIMI_API_BASE),
+            )
+            if self.kimi_key
+            else self.nvidia
         )
-        parsed_image_fallback_endpoint = urllib.parse.urlparse(nvidia_image_fallback_endpoint)
-        if (
-            parsed_image_fallback_endpoint.scheme != "https"
-            or not parsed_image_fallback_endpoint.netloc
-        ):
-            raise ValueError("NVIDIA_IMAGE_FALLBACK_ENDPOINT must be a valid HTTPS URL.")
-        self.nvidia = NvidiaBuildHub(
-            self.nvidia_key,
-            self.prefs["text"],
-            nvidia_image_endpoint,
-            nvidia_chat_base,
-            nvidia_image_fallback_endpoint,
+        if self.text is None:
+            raise ValueError("CRITICAL: Configure KIMI_API_KEY or NVIDIA_API_KEY for text refinement.")
+        self.flux = (
+            FluxApiHub(
+                self.flux_key,
+                os.getenv("FLUX_API_BASE_URL", FLUX_API_BASE),
+                os.getenv("FLUX_MODEL", FLUX_MODEL),
+                int(os.getenv("FLUX_TIMEOUT_SECONDS", "300")),
+                float(os.getenv("FLUX_POLL_INTERVAL", "1")),
+            )
+            if self.flux_key
+            else None
         )
+        self.wan = (
+            WanApiHub(
+                self.wan_key,
+                os.getenv("WAN_API_BASE_URL", WAN_API_BASE),
+                os.getenv("WAN_MODEL", WAN_MODEL),
+                int(os.getenv("WAN_TIMEOUT_SECONDS", "1200")),
+                int(os.getenv("WAN_POLL_INTERVAL", "15")),
+            )
+            if self.wan_key
+            else None
+        )
+        self.image = self.flux or self.nvidia
+        if self.image is None:
+            raise ValueError("CRITICAL: Configure FLUX_API_KEY or NVIDIA_API_KEY for keyframe images.")
 
         self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
         self.hindi_rate = os.getenv("HINDI_VOICE_RATE", "+10%")
@@ -749,7 +1098,7 @@ class APISafeguardManager:
             os.getenv("COMFYUI_WORKFLOW_PATH", "comfyui_ltx_api_workflow.json"),
         )
         self.fal = FalVideoHub(self.fal_key)
-        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.nvidia, self.prefs["text"])
+        self.healer = ClaudeHealer(self.claude_key, self.claude_model, self.text, self.prefs["text"])
 
     def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
         for attempt in range(retries):
@@ -1143,7 +1492,7 @@ class PeakTrendCrawler:
                 )
                 picked = clean_json_response(anthropic_response_text(res))
             else:
-                picked = sg.nvidia.chat_json(
+                picked = sg.text.chat_json(
                     "You are a viral Hindi YouTube Shorts producer.", selector_prompt, sg.prefs["text"]
                 )
 
@@ -1211,14 +1560,14 @@ Return ONLY raw JSON with keys:
             )
             return clean_json_response(anthropic_response_text(res))
 
-        return self.sg.nvidia.chat_json(
+        return self.sg.text.chat_json(
             "You are India's top viral Hindi YouTube Shorts storyteller.", prompt, self.sg.prefs["text"]
         )
 
     def enrich_cinematics(self, data: dict, context=None) -> dict:
         payload_data = context if isinstance(context, dict) else data
         n_scenes = self.sg.target_scenes
-        print("[Tier 2] NVIDIA Build sharpening the Hindi hook and motion prompts...")
+        print("[Tier 2] Kimi sharpening the Hindi hook and motion prompts...")
         system_prompt = (
             "You are a suspense-story editor and animation director polishing a Hindi YouTube Short drafted by Claude. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
@@ -1245,7 +1594,7 @@ Return ONLY raw JSON with keys:
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
         try:
-            return self.sg.nvidia.chat_json(
+            return self.sg.text.chat_json(
                 system_prompt, json.dumps(payload_data, ensure_ascii=False), self.sg.prefs["text"]
             )
         except Exception as error:
@@ -1383,9 +1732,24 @@ class MediaEngine:
             )
             return ("video", math_video)
 
-        img_path = sg.nvidia.generate_image(styled_img, f"scene_{idx}.jpg")
+        image_hub = getattr(sg, "image", None) or sg.nvidia
+        img_path = image_hub.generate_image(styled_img, f"scene_{idx}.jpg")
 
         if use_ai_video:
+            wan_hub = getattr(sg, "wan", None)
+            if wan_hub and wan_hub.api_key:
+                try:
+                    wan_video = wan_hub.generate_video(
+                        styled_motion,
+                        img_path,
+                        f"scene_{idx}.mp4",
+                        duration=5,
+                    )
+                    if wan_video:
+                        return ("video", wan_video)
+                except Exception as e:
+                    print(f"[Media] Alibaba Wan 2.6 failed for scene {idx}: {e}; trying configured fallbacks.")
+
             fal_hub = getattr(sg, "fal", None)
             if fal_hub and fal_hub.api_key:
                 try:
@@ -1413,7 +1777,9 @@ class MediaEngine:
                 except Exception as e:
                     print(f"[Media] ComfyUI/LTX failed for scene {idx}: {e}; using animated keyframe.")
             if require_ai_video:
-                raise RuntimeError(f"Scene {idx} has no validated moving video from Fal Wan 3.0 or ComfyUI/LTX.")
+                raise RuntimeError(
+                    f"Scene {idx} has no validated moving video from Alibaba Wan, Fal, or ComfyUI/LTX."
+                )
             print(f"[Media] Scene {idx} falling back to dynamic motion-pan + particles image.")
 
         return ("image", img_path)
@@ -1575,15 +1941,17 @@ def save_youtube_metadata(enriched: dict, topic: str):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="Hindi educational Shorts engine with Claude, NVIDIA, and Manim")
+    parser = argparse.ArgumentParser(
+        description="Hindi educational Shorts engine with Claude, Kimi, FLUX, Wan, and Manim"
+    )
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument(
         "--profile",
         choices=["full-video", "hybrid", "budget"],
-        default="hybrid",
+        default="full-video",
         help="full-video = require AI-generated motion in every scene; hybrid = first 4 scenes AI video + rest dynamic pan/particles; budget = pan/particles only",
     )
-    parser.add_argument("--list-models", action="store_true", help="Print configured NVIDIA model endpoints and exit")
+    parser.add_argument("--list-models", action="store_true", help="Print configured AI providers and exit")
     args = parser.parse_args()
 
     sg = APISafeguardManager()
@@ -1591,9 +1959,18 @@ async def main():
     if args.list_models:
         print(json.dumps(
             {
-                "text": sg.prefs["text"],
-                "image_endpoint": sg.nvidia.image_endpoint,
-                "video": "fal.ai Wan 3.0 or ComfyUI/LTX (optional)",
+                "text": (
+                    {"provider": "Kimi", "model": sg.text.model}
+                    if isinstance(sg.text, KimiApiHub)
+                    else {"provider": "NVIDIA Build", "models": sg.prefs["text"]}
+                ),
+                "image": (
+                    {"provider": "Black Forest Labs", "model": sg.flux.model}
+                    if sg.flux
+                    else {"provider": "NVIDIA Build", "endpoint": sg.nvidia.image_endpoint}
+                ),
+                "wan_model": sg.wan.model if sg.wan else None,
+                "video": "Alibaba Wan 2.6, fal.ai, or ComfyUI/LTX",
                 "math_animation": "Manim + LaTeX",
             },
             indent=2,
@@ -1648,7 +2025,7 @@ async def main():
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
 
-    # 5. Generate moving scenes (Manim math animation, Fal Wan 3.0, then ComfyUI/LTX).
+    # 5. Generate moving scenes (Manim math, Alibaba Wan, then configured fallbacks).
     assets = []
     scenes = enriched.get("scenes", [])
     for i, scene_obj in enumerate(scenes):

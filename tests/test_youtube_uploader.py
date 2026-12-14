@@ -17,15 +17,15 @@ from youtube_uploader import (
 
 
 class YouTubeUploaderTests(unittest.TestCase):
-    def test_video_body_uses_public_visibility(self):
+    def test_video_body_uses_private_visibility(self):
         body = make_video_body(
             {"title": "Short #Shorts", "description": "Description", "tags": ["shorts"]}
         )
 
-        self.assertEqual(body["status"], {"privacyStatus": "public"})
+        self.assertEqual(body["status"], {"privacyStatus": "private"})
         self.assertEqual(body["snippet"]["title"], "Short #Shorts")
 
-    def test_upload_sends_public_status_and_reports_public_visibility(self):
+    def test_upload_sends_private_status_and_reports_private_visibility(self):
         with tempfile.TemporaryDirectory() as directory:
             video_path = Path(directory) / "short.mp4"
             video_path.write_bytes(b"video")
@@ -56,10 +56,10 @@ class YouTubeUploaderTests(unittest.TestCase):
         self.assertEqual(result, "video-id")
         self.assertEqual(
             build.return_value.videos.return_value.insert.call_args.kwargs["body"]["status"],
-            {"privacyStatus": "public"},
+            {"privacyStatus": "private"},
         )
         request.next_chunk.assert_called_once_with(num_retries=5)
-        self.assertIn("Uploaded public YouTube video", output.getvalue())
+        self.assertIn("Uploaded private YouTube video", output.getvalue())
 
     def test_credentials_use_scopes_granted_to_refresh_token(self):
         with patch.dict(

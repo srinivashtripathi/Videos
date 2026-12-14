@@ -40,6 +40,156 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("poll", safeguards.__dict__)
 
+    def test_direct_provider_secrets_initialize_kimi_flux_and_wan_clients(self):
+        environment = {
+            "CLAUDE_API_KEY": "claude-key",
+            "KIMI_API_KEY": "kimi-key",
+            "FLUX_API_KEY": "flux-key",
+            "WAN_API_KEY": "wan-key",
+        }
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch("engine.NvidiaBuildHub") as nvidia,
+            patch("engine.KimiApiHub") as kimi,
+            patch("engine.FluxApiHub") as flux,
+            patch("engine.WanApiHub") as wan,
+            patch("engine.ComfyUIVideoHub"),
+            patch("engine.FalVideoHub"),
+            patch("engine.ClaudeHealer", return_value=object()),
+        ):
+            safeguards = engine.APISafeguardManager()
+
+        kimi.assert_called_once()
+        flux.assert_called_once()
+        wan.assert_called_once()
+        nvidia.assert_not_called()
+        self.assertIs(safeguards.text, kimi.return_value)
+        self.assertIs(safeguards.image, flux.return_value)
+
+    def test_kimi_direct_api_sends_configured_model_and_parses_json(self):
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "choices": [{"message": {"content": '{"chosen_index": 2}'}}],
+            },
+        )
+        hub = engine.KimiApiHub("kimi-secret", "kimi-k3.1-pro")
+        with patch("engine.requests.post", return_value=response) as post:
+            result = hub.chat_json("system", "topic")
+
+        self.assertEqual(result, {"chosen_index": 2})
+        self.assertEqual(post.call_args.args[0], "https://api.moonshot.ai/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer kimi-secret")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "kimi-k3.1-pro")
+
+    def test_flux_direct_api_submits_polls_and_saves_image(self):
+        image_bytes = BytesIO()
+        Image.effect_noise((512, 768), 80).convert("RGB").save(image_bytes, format="PNG")
+
+        class FakeResponse:
+            def __init__(self, *, data=None, content=b""):
+                self.data = data
+                self.content = content
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self.data
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "keyframe.jpg"
+            with (
+                patch("engine.requests.post", return_value=FakeResponse(data={
+                    "id": "request-123",
+                    "polling_url": "https://api.bfl.ai/v1/get_result",
+                })) as post,
+                patch("engine.requests.get", side_effect=[
+                    FakeResponse(data={
+                        "status": "Ready",
+                        "result": {"sample": "https://delivery.bfl.ai/image.png"},
+                    }),
+                    FakeResponse(content=image_bytes.getvalue()),
+                ]) as get,
+            ):
+                hub = engine.FluxApiHub("flux-secret", poll_interval=0)
+                result = hub.generate_image("cinematic 3D scene", str(output_path))
+
+            self.assertEqual(result, str(output_path))
+            self.assertEqual(post.call_args.kwargs["headers"]["x-key"], "flux-secret")
+            self.assertEqual(post.call_args.kwargs["json"]["width"], 1024)
+            self.assertEqual(get.call_args_list[0].kwargs["params"], {"id": "request-123"})
+            with Image.open(output_path) as keyframe:
+                self.assertEqual(keyframe.format, "JPEG")
+                self.assertEqual(keyframe.size, (512, 768))
+
+    def test_flux_rejects_untrusted_polling_url(self):
+        with self.assertRaisesRegex(ValueError, "invalid polling URL"):
+            engine.FluxApiHub._validate_bfl_url("https://attacker.example/poll")
+
+    def test_wan_direct_api_submits_image_and_saves_valid_motion(self):
+        class FakeVideoClip:
+            duration = 5
+            w = 720
+            h = 1280
+
+            def get_frame(self, timestamp):
+                return engine.np.full((64, 64, 3), int(timestamp * 40), dtype=engine.np.uint8)
+
+            def close(self):
+                pass
+
+        class FakeResponse:
+            def __init__(self, *, data=None, content=b""):
+                self.data = data
+                self.content = content
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self.data
+
+        video_bytes = b"v" * 30000
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "keyframe.jpg"
+            image_path.write_bytes(b"fake-jpeg")
+            output_path = Path(directory) / "scene.mp4"
+            with (
+                patch("engine.requests.post", return_value=FakeResponse(
+                    data={"output": {"task_id": "task-123"}}
+                )) as post,
+                patch("engine.requests.get", side_effect=[
+                    FakeResponse(data={"output": {
+                        "task_status": "SUCCEEDED",
+                        "video_url": "https://dashscope-result.aliyuncs.com/scene.mp4",
+                    }}),
+                    FakeResponse(content=video_bytes),
+                ]) as get,
+                patch("engine.VideoFileClip", return_value=FakeVideoClip()),
+                patch("engine.time.sleep"),
+            ):
+                hub = engine.WanApiHub("wan-secret", poll_interval=0)
+                result = hub.generate_video(
+                    "subject moves naturally", str(image_path), str(output_path)
+                )
+
+            self.assertEqual(result, str(output_path))
+            self.assertEqual(post.call_args.kwargs["headers"]["X-DashScope-Async"], "enable")
+            request_payload = post.call_args.kwargs["json"]
+            self.assertEqual(request_payload["model"], "wan2.6-i2v")
+            self.assertTrue(request_payload["input"]["img_url"].startswith("data:image/jpeg;base64,"))
+            self.assertEqual(request_payload["parameters"]["resolution"], "1080P")
+            self.assertEqual(
+                get.call_args_list[0].args[0],
+                "https://dashscope-intl.aliyuncs.com/api/v1/tasks/task-123",
+            )
+            self.assertEqual(
+                get.call_args_list[1].args[0],
+                "https://dashscope-result.aliyuncs.com/scene.mp4",
+            )
+            self.assertEqual(output_path.read_bytes(), video_bytes)
+
     def test_nvidia_kimi_chat_uses_configured_model_and_parses_json(self):
         response = SimpleNamespace(
             raise_for_status=lambda: None,
@@ -123,7 +273,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             claude_key="claude-key",
             claude_model="claude-sonnet-5-5",
             target_scenes=1,
-            nvidia=SimpleNamespace(
+            text=SimpleNamespace(
                 chat_json=Mock(side_effect=RuntimeError("HTTP 410"))
             ),
             prefs={"text": ["moonshotai/kimi-k2.6"]},
@@ -386,6 +536,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         safeguards = SimpleNamespace(
             fal=engine.FalVideoHub(""),
             nvidia=nvidia,
+            image=nvidia,
             prefs={"image": []},
         )
 
@@ -410,6 +561,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             comfy=comfy,
             fal=engine.FalVideoHub(""),
             nvidia=nvidia,
+            image=nvidia,
             prefs={"image": []},
         )
 
@@ -439,7 +591,33 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             comfy=comfy,
             fal=fal,
             nvidia=nvidia,
+            image=nvidia,
             prefs={"image": []},
+        )
+
+        result = engine.MediaEngine.generate_animated_scene(
+            {"image_prompt": "an explorer", "motion_prompt": "the explorer runs"},
+            1,
+            safeguards,
+            use_ai_video=True,
+            require_ai_video=True,
+        )
+
+        self.assertEqual(result, ("video", "scene_1.mp4"))
+
+    def test_scene_prefers_direct_wan_provider(self):
+        image = SimpleNamespace(generate_image=lambda prompt, path: path)
+        wan = SimpleNamespace(
+            api_key="test-wan-key",
+            generate_video=lambda prompt, image_path, out_path, duration: out_path,
+        )
+        safeguards = SimpleNamespace(
+            image=image,
+            wan=wan,
+            fal=SimpleNamespace(
+                api_key="test-fal-key",
+                generate_video=lambda *args, **kwargs: self.fail("Wan should be tried first."),
+            ),
         )
 
         result = engine.MediaEngine.generate_animated_scene(

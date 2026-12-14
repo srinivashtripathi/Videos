@@ -33,7 +33,7 @@ def load_metadata(path: Path) -> dict:
 def make_video_body(metadata: dict) -> dict:
     return {
         "snippet": metadata,
-        "status": {"privacyStatus": "public"},
+        "status": {"privacyStatus": "private"},
     }
 
 
@@ -83,7 +83,7 @@ def upload_video(video_path: Path, metadata_path: Path) -> str:
     video_id = response.get("id")
     if not video_id:
         raise RuntimeError("YouTube upload completed without returning a video ID.")
-    print(f"Uploaded public YouTube video: https://www.youtube.com/watch?v={video_id}")
+    print(f"Uploaded private YouTube video: https://www.youtube.com/watch?v={video_id}")
     return video_id
 
 
@@ -103,7 +103,7 @@ def publish_video(video_id: str) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Upload videos to YouTube publicly.")
+    parser = argparse.ArgumentParser(description="Upload videos to YouTube privately.")
     parser.add_argument("--video", type=Path, default=Path("final_hindi_short.mp4"))
     parser.add_argument("--metadata", type=Path, default=Path("video_meta.json"))
     parser.add_argument(
