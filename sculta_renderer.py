@@ -540,14 +540,24 @@ def render_sculta_scene(
 def _self_test(output_path: str):
     geometry = (
         'stage = box(0.6,0.6,0.12,z0=-0.12) | mat("stage",color=(0.12,0.18,0.30),roughness=0.9)\n'
-        'prop = box(0.55,0.55,0.55,at=(0,0,0.30)) | mat("clay",color=(0.82,0.36,0.18),roughness=0.88)'
+        'body = sphere(0.34) | scale(0.78,0.66,1.15) | move(0,0,0.88) | mat("body",color=(0.82,0.36,0.18),roughness=0.88)\n'
+        'head = sphere(0.24) | move(0,0,1.43) | mat("head",color=(0.94,0.68,0.48),roughness=0.9)\n'
+        'left_arm = sphere(0.13) | scale(0.85,0.85,1.55) | move(-0.34,0,0.96) | mat("left_arm",color=(0.94,0.68,0.48),roughness=0.9)\n'
+        'right_arm = sphere(0.13) | scale(0.85,0.85,1.55) | move(0.34,0,0.96) | mat("right_arm",color=(0.94,0.68,0.48),roughness=0.9)\n'
+        'left_leg = sphere(0.15) | scale(0.8,0.8,1.4) | move(-0.14,0,0.30) | mat("left_leg",color=(0.12,0.35,0.62),roughness=0.9)\n'
+        'right_leg = sphere(0.15) | scale(0.8,0.8,1.4) | move(0.14,0,0.30) | mat("right_leg",color=(0.12,0.35,0.62),roughness=0.9)'
     )
     motion = (
         'rig = assembly | rig_from_parts(root="stage",name="smoke_test")\n'
-        '  | joint("prop_hinge",parent="stage",child="prop",type="hinge",'
-        'anchor=(0,0,0.30),axis=(0,0,1))\n'
-        'clip = rig | animate(name="smoke_test",duration=1,fps=2,loop=false)\n'
-        '  | actuate("prop_hinge",from=0,to=35) | lint(swept_collision=false)'
+        '  | joint("body_fixed",parent="stage",child="body",type="fixed",anchor=(0,0,0.45),axis=(0,0,1))\n'
+        '  | joint("head_fixed",parent="body",child="head",type="fixed",anchor=(0,0,1.2),axis=(0,0,1))\n'
+        '  | joint("left_arm_hinge",parent="body",child="left_arm",type="hinge",anchor=(-0.28,0,1.05),axis=(0,1,0))\n'
+        '  | joint("right_arm_hinge",parent="body",child="right_arm",type="hinge",anchor=(0.28,0,1.05),axis=(0,1,0))\n'
+        '  | joint("left_leg_fixed",parent="body",child="left_leg",type="fixed",anchor=(-0.14,0,0.2),axis=(0,0,1))\n'
+        '  | joint("right_leg_fixed",parent="body",child="right_leg",type="fixed",anchor=(0.14,0,0.2),axis=(0,0,1))\n'
+        'clip = rig | animate(name="smoke_test",duration=2,fps=2,loop=false)\n'
+        '  | actuate("left_arm_hinge",from=0,to=35) | actuate("right_arm_hinge",from=0,to=-35)\n'
+        '  | lint(swept_collision=false)'
     )
     return render_sculta_scene(
         {

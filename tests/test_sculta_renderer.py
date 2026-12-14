@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from sculta_renderer import (
     SceneSourceValidationError,
+    _self_test,
     render_sculta_scene,
     validate_scene_sources,
 )
@@ -73,6 +74,16 @@ class ScultaRendererTests(unittest.TestCase):
 
     def test_validates_safe_sculta_parts_and_bonedry_motion(self):
         validate_scene_sources(VALID_SCENE, duration=1, fps=2)
+
+    def test_smoke_scene_exercises_a_jointed_character_instead_of_a_single_block(self):
+        with patch("sculta_renderer.render_sculta_scene", return_value="smoke.mp4") as render:
+            result = _self_test("smoke.mp4")
+
+        scene = render.call_args.args[0]
+        validate_scene_sources(scene, duration=2, fps=2)
+        self.assertEqual(result, "smoke.mp4")
+        for part in ("body", "head", "left_arm", "right_arm", "left_leg", "right_leg"):
+            self.assertIn(f"{part} =", scene["sculta_geometry"])
 
     def test_rejects_file_access_and_unknown_sculta_operations(self):
         scene = dict(VALID_SCENE)
