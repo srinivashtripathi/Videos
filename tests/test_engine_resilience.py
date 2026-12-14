@@ -317,6 +317,52 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, expected)
 
+    def test_enrichment_preserves_draft_if_claude_fallback_json_is_malformed(self):
+        draft = {
+            "script": "यह एक मौलिक हिंदी विज्ञान कहानी है।",
+            "scenes": [{"image_prompt": "a planet", "motion_prompt": "rotates slowly"}],
+            "youtube_title": "समय का रहस्य #Shorts",
+            "youtube_description": "समय कैसे बदलता है? #Shorts",
+            "youtube_tags": ["विज्ञान"],
+        }
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(
+                create=lambda **kwargs: SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text='{"broken": true,}')]
+                )
+            )
+        )
+        safeguards = SimpleNamespace(
+            claude_key="claude-key",
+            claude_model="claude-sonnet-5-5",
+            target_scenes=1,
+            text=SimpleNamespace(chat_json=Mock(side_effect=RuntimeError("Kimi HTTP 401"))),
+            prefs={"text": []},
+        )
+
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            result = engine.IntelligenceCore(safeguards).enrich_cinematics(draft)
+
+        self.assertEqual(result, draft)
+
+    def test_json_repair_fails_explicitly_instead_of_using_unrelated_story(self):
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(create=Mock(side_effect=RuntimeError("Claude unavailable")))
+        )
+        text_provider = SimpleNamespace(
+            chat_json=Mock(side_effect=RuntimeError("Kimi authentication failed"))
+        )
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            healer = engine.ClaudeHealer(
+                "claude-key",
+                "claude-sonnet-5-5",
+                text_provider,
+                [],
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "could not repair the generated JSON"):
+            healer.fix_error("Tier-1 Hindi Script", "requested topic", "invalid JSON")
+
     def test_topic_classifier_covers_requested_educational_domains(self):
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("Ancient Roman ruins uncovered"), "history")
         self.assertEqual(engine.PeakTrendCrawler._infer_domain("NASA reports a new planet"), "science")

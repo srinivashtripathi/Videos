@@ -938,7 +938,7 @@ class ClaudeHealer:
                 )
                 return clean_json_response(anthropic_response_text(res))
             except Exception as e:
-                print(f"[Healer] Claude calibrate failed ({e}); trying NVIDIA Build text model...")
+                print(f"[Healer] Claude calibrate failed ({e}); trying configured text provider...")
         return self.nvidia_hub.chat_json("You are an expert viral Hindi Shorts editor.", prompt, self.text_models)
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
@@ -956,6 +956,7 @@ class ClaudeHealer:
             f"Pipeline crashed at '{step}'.\nFaulty Data: {data}\nError: {trace}\n"
             f"Fix the data so the step succeeds. {format_rule}"
         )
+        claude_error = None
         if self.client:
             try:
                 res = self.client.messages.create(
@@ -966,47 +967,17 @@ class ClaudeHealer:
                 text = anthropic_response_text(res)
                 return clean_json_response(text) if expect_json else text
             except Exception as e:
-                print(f"[Healer] Direct Claude failed ({e}); using NVIDIA Build text model...")
+                claude_error = e
+                print(f"[Healer] Direct Claude failed ({e}); using configured text provider...")
 
         if expect_json:
             try:
                 return self.nvidia_hub.chat_json("You are an automated JSON pipeline debugger.", prompt, self.text_models)
-            except Exception:
-                pass
-            return {
-                "script": (
-                    "रुक जाओ! अगर तुमने इस पुराने मंदिर का दरवाज़ा खोला, तो वापस लौटने का कोई रास्ता नहीं बचेगा। "
-                    "एक अंधेरी रात हमारा छोटा मुसाफिर जंगल में रास्ता भटककर इस काई से ढके रहस्यमयी मंदिर में पहुँच गया। "
-                    "अंदर कदम रखते ही हवा एकदम थम गई और पत्थरों की दरारों से अजीब सी हरी रोशनी चमकने लगी। "
-                    "उसे लगा ये कोई साधारण खजाना है, इसलिए वो धीरे-धीरे सीढ़ियाँ उतरता गया। "
-                    "लेकिन तभी, उसके ठीक पीछे की दीवार हिलने लगी और एक विशाल काली परछाईं बाहर निकल आई! "
-                    "उसकी खाली सफेद आँखें सीधे हमारे मुसाफिर पर टिक गईं। वो जान बचाकर भागा, "
-                    "टूटे हुए खंभों से छलांग लगाता हुआ और झूलती बेलों के नीचे से फिसलता हुआ। "
-                    "मगर असली खतरा अभी बाकी था! आगे एक पुराना टूटा हुआ लकड़ी का पुल था और नीचे गहरी काली खाई। "
-                    "जैसे ही वो उस पर दौड़ा, एक-एक करके तख्ते टूटकर नीचे गिरने लगे। "
-                    "पीछे मुड़कर देखा तो वो परछाईं काले धुएं की लहर बनकर हवा में उड़ती हुई ठीक उस पर झपट पड़ी! "
-                    "बचने का कोई रास्ता नहीं बचा था, लेकिन तभी टूटी छत से सूरज की एक तेज़ सुनहरी किरण अंदर आ गिरी। "
-                    "मुसाफिर ने अपनी पूरी ताकत लगाकर रोशनी की तरफ आखिरी छलांग लगाई। "
-                    "सूरज की किरण लगते ही वो राक्षस चीखकर चमकती राख में बदल गया और जंगल फिर से शांत हो गया। "
-                    "और यही वजह है कि आज भी लोग कहते हैं..."
-                ),
-                "scenes": [
-                    {"image_prompt": "photorealistic 3D explorer with a small backpack before a giant mossy temple gate at dusk", "motion_prompt": "the explorer braces and pushes open the heavy stone door as it grinds outward, mist pours through, slow camera dolly-in"},
-                    {"image_prompt": "photorealistic ancient stone temple hallway with glowing emerald cracks and the same 3D explorer", "motion_prompt": "the explorer cautiously walks down the glowing corridor, lantern light sweeps over carvings and green spores drift past camera in a smooth tracking shot"},
-                    {"image_prompt": "same 3D explorer descending mossy temple stairs with a small lantern", "motion_prompt": "the explorer steps down carefully, glancing at the carvings as lantern light flickers across the walls"},
-                    {"image_prompt": "massive dark horned shadow spirit emerging from a temple wall behind the same explorer", "motion_prompt": "black smoke tendrils erupt from the wall and form a towering shadow creature while the explorer gasps and turns"},
-                    {"image_prompt": "cinematic close-up of shadow creature's glowing hollow eyes", "motion_prompt": "ink-like smoke coils around the creature's eyes as it leans toward camera, dramatic slow push-in"},
-                    {"image_prompt": "same 3D explorer sprinting between ancient temple pillars with hanging vines", "motion_prompt": "the explorer sprints and dodges falling rubble, vines whip in the wind, fast side-tracking camera"},
-                    {"image_prompt": "same explorer leaping over a fallen moss-covered stone column", "motion_prompt": "the explorer jumps over the broken pillar and lands running as dust bursts into the air"},
-                    {"image_prompt": "same explorer crossing a crumbling wooden bridge over a dark abyss", "motion_prompt": "bridge planks snap behind the explorer as they run, boards tumble into the chasm, dynamic tracking camera"},
-                    {"image_prompt": "giant wave of black shadow smoke surging across a chasm toward the explorer", "motion_prompt": "the smoke creature lunges across the gap as a gust bends the explorer's clothes and sends debris flying"},
-                    {"image_prompt": "golden beam of sunlight piercing the broken temple ceiling above the explorer", "motion_prompt": "the explorer leaps into the sunbeam while dust and glowing particles spiral upward"},
-                    {"image_prompt": "shadow creature dissolving into luminous wisps as the explorer stands in a lush sunlit valley", "motion_prompt": "the creature bursts into fading golden sparks, the explorer exhales as the camera glides back to reveal the green valley"},
-                ],
-                "youtube_title": "इस पुराने मंदिर का दरवाज़ा कभी मत खोलना! 😱 #Shorts",
-                "youtube_description": "क्या छोटा मुसाफिर काली परछाईं से बच पाएगा? पूरी कहानी अंत तक देखें!\n\n#Shorts #HindiStory #3DCGI #ViralHindi",
-                "youtube_tags": ["shorts", "hindi story", "3d cgi", "horror mystery", "viral hindi", "kahani", "short story", "trending"],
-            }
+            except Exception as fallback_error:
+                raise RuntimeError(
+                    "The pipeline could not repair the generated JSON: "
+                    f"Claude failed ({claude_error}); text fallback failed ({fallback_error})."
+                ) from fallback_error
         return "Photorealistic 3D CGI fantasy forest, explorer sprinting through glowing foliage, cinematic tracking shot"
 
 
@@ -1612,7 +1583,7 @@ Return ONLY raw JSON with keys:
         except Exception as error:
             if not self.claude:
                 raise
-            print(f"[Tier 2] NVIDIA refinement failed ({error}); retrying with Claude...")
+            print(f"[Tier 2] Text refinement failed ({error}); retrying with Claude...")
             response = self.claude.messages.create(
                 model=self.sg.claude_model,
                 max_tokens=CLAUDE_JSON_MAX_TOKENS,
@@ -1626,7 +1597,14 @@ Return ONLY raw JSON with keys:
                     }
                 ],
             )
-            return clean_json_response(anthropic_response_text(response))
+            try:
+                return clean_json_response(anthropic_response_text(response))
+            except json.JSONDecodeError as parse_error:
+                print(
+                    "[Tier 2] Claude returned malformed JSON; preserving the unrefined "
+                    f"draft instead: {parse_error}"
+                )
+                return payload_data
 
 
 class MediaEngine:
