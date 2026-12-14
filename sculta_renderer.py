@@ -539,7 +539,7 @@ def render_sculta_scene(
 
 def _self_test(output_path: str):
     geometry = (
-        'stage = box(1.2,1.2,0.12,z0=-0.12) | mat("stage",color=(0.12,0.18,0.30),roughness=0.9)\n'
+        'stage = box(0.6,0.6,0.12,z0=-0.12) | mat("stage",color=(0.12,0.18,0.30),roughness=0.9)\n'
         'prop = box(0.55,0.55,0.55,at=(0,0,0.30)) | mat("clay",color=(0.82,0.36,0.18),roughness=0.88)'
     )
     motion = (
