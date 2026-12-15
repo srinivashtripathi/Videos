@@ -8,6 +8,8 @@ import sys
 import bpy
 from mathutils import Vector
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from blender_engine import configure_cycles_cpu, select_render_engine
 
 

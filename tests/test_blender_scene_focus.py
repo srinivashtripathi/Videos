@@ -9,19 +9,44 @@ from unittest.mock import patch
 from blender_engine import configure_cycles_cpu, select_render_engine
 
 
-def load_blender_scene():
+def load_blender_script(script_name):
     bpy_stub = types.ModuleType("bpy")
     mathutils_stub = types.ModuleType("mathutils")
     mathutils_stub.Vector = object
-    script_path = Path(__file__).resolve().parents[1] / "blender_scene.py"
-    spec = importlib.util.spec_from_file_location("blender_scene_test_target", script_path)
+    script_path = Path(__file__).resolve().parents[1] / script_name
+    repository_path = script_path.parent.resolve()
+    module_name = f"{script_path.stem}_test_target"
+    spec = importlib.util.spec_from_file_location(module_name, script_path)
     module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {"bpy": bpy_stub, "mathutils": mathutils_stub}):
-        spec.loader.exec_module(module)
+    original_engine = sys.modules.pop("blender_engine", None)
+    search_path = [
+        entry
+        for entry in sys.path
+        if Path(entry or Path.cwd()).resolve() != repository_path
+    ]
+    try:
+        with (
+            patch.object(sys, "path", search_path),
+            patch.dict(sys.modules, {"bpy": bpy_stub, "mathutils": mathutils_stub}),
+        ):
+            spec.loader.exec_module(module)
+    finally:
+        if original_engine is not None:
+            sys.modules["blender_engine"] = original_engine
     return module
 
 
+def load_blender_scene():
+    return load_blender_script("blender_scene.py")
+
+
 class BlenderSceneFocusTests(unittest.TestCase):
+    def test_blender_entry_scripts_import_adjacent_modules_without_repo_path(self):
+        for script_name in ("blender_scene.py", "blender_render_worker.py"):
+            with self.subTest(script=script_name):
+                module = load_blender_script(script_name)
+                self.assertEqual(module.configure_cycles_cpu.__module__, "blender_engine")
+
     def test_prompt_focus_labels_match_subject_renderer_names(self):
         scene = load_blender_scene()
         examples = {
