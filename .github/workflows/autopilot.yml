@@ -29,7 +29,31 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg imagemagick \
             libcairo2-dev libpango1.0-dev pkg-config python3-dev \
-            texlive-latex-extra texlive-fonts-recommended dvisvgm fonts-noto-core blender
+            texlive-latex-extra texlive-fonts-recommended dvisvgm fonts-noto-core
+
+      - name: Cache official Blender 4.5.0
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-4.5.0-linux-x64-cycles
+
+      - name: Install official Blender 4.5.0
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender
+          curl --fail --location --retry 3 --retry-all-errors \
+            --connect-timeout 20 --max-time 300 \
+            https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz \
+            -o /tmp/blender.tar.xz
+          tar -xJf /tmp/blender.tar.xz --strip-components=1 -C ~/blender
+
+      - name: Expose and verify Cycles CPU renderer
+        run: |
+          echo "$HOME/blender" >> "$GITHUB_PATH"
+          echo "BLENDER_EXECUTABLE=$HOME/blender/blender" >> "$GITHUB_ENV"
+          "$HOME/blender/blender" --background --factory-startup \
+            --python-expr "import bpy, os, sys; sys.path.insert(0, os.getcwd()); from blender_engine import configure_cycles_cpu; scene = bpy.context.scene; scene.render.engine = 'CYCLES'; configure_cycles_cpu(scene); print('Verified Blender', bpy.app.version_string, 'Cycles CPU')"
 
       - name: Install Python packages
         run: pip install -r requirements.txt
@@ -77,11 +101,32 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install headless Blender
+      - name: Install render-worker Python dependencies
+        run: python -m pip install requests
+
+      - name: Cache official Blender 4.5.0
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-4.5.0-linux-x64-cycles
+
+      - name: Install official Blender 4.5.0
+        if: steps.cache-blender.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y blender
-          python -m pip install requests
+          mkdir -p ~/blender
+          curl --fail --location --retry 3 --retry-all-errors \
+            --connect-timeout 20 --max-time 300 \
+            https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz \
+            -o /tmp/blender.tar.xz
+          tar -xJf /tmp/blender.tar.xz --strip-components=1 -C ~/blender
+
+      - name: Expose and verify Cycles CPU renderer
+        run: |
+          echo "$HOME/blender" >> "$GITHUB_PATH"
+          echo "BLENDER_EXECUTABLE=$HOME/blender/blender" >> "$GITHUB_ENV"
+          "$HOME/blender/blender" --background --factory-startup \
+            --python-expr "import bpy, os, sys; sys.path.insert(0, os.getcwd()); from blender_engine import configure_cycles_cpu; scene = bpy.context.scene; scene.render.engine = 'CYCLES'; configure_cycles_cpu(scene); print('Verified Blender', bpy.app.version_string, 'Cycles CPU')"
 
       - uses: actions/download-artifact@v4
         with:

@@ -1029,12 +1029,24 @@ class ClaudeHealer:
             f"and 'youtube_tags'.\n"
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
-        res = self.client.messages.create(
-            model=self.model,
-            max_tokens=CLAUDE_JSON_MAX_TOKENS,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return clean_json_response(anthropic_response_text(res))
+        try:
+            res = self.client.messages.create(
+                model=self.model,
+                max_tokens=CLAUDE_JSON_MAX_TOKENS,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            calibrated = clean_json_response(anthropic_response_text(res))
+            if not isinstance(calibrated.get("script"), str) or not calibrated["script"].strip():
+                raise ValueError("Claude duration calibration returned no usable script.")
+            if not isinstance(calibrated.get("scenes"), list) or not calibrated["scenes"]:
+                raise ValueError("Claude duration calibration returned no usable scenes.")
+            return calibrated
+        except Exception as error:
+            print(
+                "[Healer] Optional duration calibration failed; preserving the "
+                f"existing story: {error}"
+            )
+            return data
 
     def fix_error(self, step: str, data, trace: str, expect_json: bool = True, target_scenes: int = 11):
         print(f"[Healer] Patching failure at '{step}'...")
@@ -2087,10 +2099,17 @@ async def main():
             sg.hindi_rate = adjusted_rate
             audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
             continue
-        enriched = sg.healer.calibrate_hindi_duration(
-            enriched, dur, sg.min_duration, sg.max_duration, sg.target_scenes
+        if is_youtube_short_duration(dur):
+            print(
+                f"::warning::Hindi narration is {dur:.2f}s and the configured voice "
+                f"rate has reached {sg.hindi_rate}; keeping the current script instead "
+                "of spending another Claude call. This duration is valid for a YouTube Short."
+            )
+            break
+        raise RuntimeError(
+            f"Voiceover duration {dur:.2f}s is outside YouTube Shorts' "
+            "valid 1-180 second range after rate calibration."
         )
-        audio_file, _ = await MediaEngine.generate_hindi_voiceover(enriched["script"], sg)
 
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)

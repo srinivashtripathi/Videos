@@ -162,6 +162,80 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "could not repair the failed generated JSON"):
             healer.fix_error("generated JSON", "requested topic", "invalid JSON")
 
+    def test_duration_calibration_preserves_story_when_claude_returns_malformed_json(self):
+        data = {"script": "मौजूदा हिंदी कहानी।", "scenes": [{"image_prompt": "planet"}]}
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(
+                create=Mock(
+                    return_value=SimpleNamespace(
+                        content=[SimpleNamespace(type="text", text='{"script": "broken",}')]
+                    )
+                )
+            )
+        )
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
+
+        with patch("builtins.print") as log:
+            result = healer.calibrate_hindi_duration(data, 67, 57, 64, 11)
+
+        self.assertIs(result, data)
+        self.assertTrue(
+            any("preserving the existing story" in str(call) for call in log.call_args_list)
+        )
+
+    def test_duration_calibration_preserves_story_when_claude_api_fails(self):
+        data = {"script": "मौजूदा हिंदी कहानी।", "scenes": [{"image_prompt": "planet"}]}
+        claude = SimpleNamespace(
+            messages=SimpleNamespace(create=Mock(side_effect=RuntimeError("Claude unavailable")))
+        )
+        with patch("engine.anthropic.Anthropic", return_value=claude):
+            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
+
+        with patch("builtins.print") as log:
+            result = healer.calibrate_hindi_duration(data, 67, 57, 64, 11)
+
+        self.assertIs(result, data)
+        self.assertTrue(
+            any("Claude unavailable" in str(call) for call in log.call_args_list)
+        )
+
+    async def test_saturated_tts_rate_skips_another_claude_call_for_valid_short(self):
+        data = {
+            "script": "एक मौजूदा कहानी।",
+            "scenes": [{"image_prompt": "planet", "motion_prompt": "orbit"}],
+        }
+        healer = SimpleNamespace(calibrate_hindi_duration=Mock())
+        safeguards = SimpleNamespace(
+            min_duration=57,
+            max_duration=64,
+            hindi_rate="+35%",
+            hindi_pitch="+2Hz",
+            target_scenes=11,
+            healer=healer,
+            safe_call=Mock(side_effect=[data, data]),
+        )
+        audio_clip = SimpleNamespace(duration=66.6, close=Mock())
+
+        with (
+            patch("sys.argv", ["engine.py", "--prepare-render-package", "package"]),
+            patch("engine.APISafeguardManager", return_value=safeguards),
+            patch("engine.IntelligenceCore"),
+            patch.object(engine.PeakTrendCrawler, "get_best_viral_topic", return_value="topic"),
+            patch(
+                "engine.MediaEngine.generate_hindi_voiceover",
+                new=AsyncMock(return_value=("voice.mp3", [])),
+            ) as voiceover,
+            patch("engine.AudioFileClip", return_value=audio_clip),
+            patch("engine.save_youtube_metadata"),
+            patch("engine.build_render_package") as build_package,
+        ):
+            await engine.main()
+
+        self.assertEqual(voiceover.await_count, 1)
+        healer.calibrate_hindi_duration.assert_not_called()
+        build_package.assert_called_once_with(data, "topic", "voice.mp3", 66.6, "package")
+
     def test_video_generation_rejects_motionless_clips(self):
         clip = SimpleNamespace(
             duration=5,
