@@ -78,7 +78,7 @@ def accepted_background(image):
     processor, classifier = vision_model("Falconsai/nsfw_image_detection")
     with torch.inference_mode():
         logits = classifier(**processor(images=image, return_tensors="pt")).logits[0]
-    normal = classifier.config.label2id["normal"]
+    normal = int(classifier.config.label2id["normal"])
     return logits.softmax(dim=0)[normal].item() >= 0.95
 
 

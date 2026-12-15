@@ -141,6 +141,36 @@ class MoralStoryTests(unittest.TestCase):
             moral_story.generate_story("An apology")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k3.1-pro")
 
+    def test_production_requires_qwen_outline_and_valid_kimi_script(self):
+        responses = [
+            self.completion("दो दोस्त और एक खोई टोकरी"), self.completion("[]"),
+            self.completion(json.dumps(production_story())),
+        ]
+        with (
+            patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True),
+            patch("text_models.requests.post", side_effect=responses) as post,
+        ):
+            story = moral_story.generate_story("Sharing", require_both=True)
+        self.assertEqual(len(story["scenes"]), 32)
+        plan, first, retry = post.call_args_list
+        self.assertEqual(plan.kwargs["headers"]["Authorization"], "Bearer nvapi-qwen")
+        for draft in (first, retry):
+            self.assertEqual(draft.kwargs["headers"]["Authorization"], "Bearer nvapi-kimi")
+            self.assertIn("खोई टोकरी", draft.kwargs["json"]["messages"][0]["content"])
+
+    def test_production_never_downgrades_to_one_provider(self):
+        with (
+            patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen"}, clear=True),
+            patch("text_models.requests.post", return_value=SimpleNamespace(status_code=429)) as post,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "KIMI_API_KEY"):
+                moral_story.generate_story("", require_both=True)
+            post.assert_not_called()
+            os.environ["KIMI_API_KEY"] = "nvapi-kimi"
+            with self.assertRaisesRegex(text_models.ModelError, "429"):
+                moral_story.generate_story("", require_both=True)
+            post.assert_called_once()
+
     def test_qwen_check_rejects_invalid_results_without_fallback(self):
         for response in (SimpleNamespace(status_code=401), self.completion(""), self.completion("hello")):
             with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "NVIDIA_API_KEY": "test"}, clear=True), \
