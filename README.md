@@ -1,6 +1,6 @@
-# Manual YouTube Shorts Pipeline
+# Twice-daily YouTube Shorts Pipeline
 
-The GitHub Actions workflow is **manual-only** (`workflow_dispatch`); it has no cron schedule. The repository's Actions workflow was globally disabled to stop automatic runs. Do not re-enable it while the default branch still contains a scheduled trigger, or that branch's cron may resume.
+The GitHub Actions workflow is scheduled daily at **08:00 and 20:00 UTC** (13:30 and 01:30 India Standard Time), and can also be started manually. GitHub Actions uses UTC for cron schedules.
 
 The pipeline uses Claude to select or develop a topic, write the Hindi narration and storyboard, and produce YouTube metadata. It synthesizes narration with Edge TTS, renders formula scenes with Manim + LaTeX, and prepares Blender scenes for parallel rendering. Blender scene frames are split across a GitHub Actions matrix of up to 10 workers, then FFmpeg and MoviePy assemble the portrait video, burn in Hindi captions, and upload publicly to YouTube.
 
@@ -21,7 +21,7 @@ No NVIDIA, Kimi, FLUX, Wan, fal.ai, or ComfyUI secret is used by this pipeline. 
 
 ## Running the workflow
 
-Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** and optionally provide a custom topic. This workflow has no schedule and publishes generated videos publicly. GitHub Actions is currently disabled at the repository level; keep it disabled until the default branch is also free of the old scheduled trigger. Once safe, the workflow can be enabled for manual runs without adding a cron schedule.
+Use **Actions → Twice-daily YouTube Shorts Pipeline → Run workflow** to start a manual run and optionally provide a custom topic. Videos are uploaded publicly. The repository's workflow was previously disabled; it must be enabled after this scheduled version is merged into the default branch. Avoid enabling the older default-branch workflow first, since it can run the legacy renderer.
 
 ## Local rendering
 
