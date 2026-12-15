@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import anime_renderer
 import moral_story
+import text_models
 from PIL import ImageChops
 
 
@@ -81,28 +82,73 @@ class MoralStoryTests(unittest.TestCase):
              "usage": {"completion_tokens": 12000}},
         ]
         responses = [
-            SimpleNamespace(raise_for_status=lambda: None, json=lambda body=body: body)
+            SimpleNamespace(status_code=200, json=lambda body=body: body)
             for body in bodies
         ]
-        with patch.object(moral_story.requests, "post", side_effect=responses) as post, patch.dict(
-            os.environ, {"NVIDIA_API_KEY": "test-key"},
+        with patch.object(text_models.requests, "post", side_effect=responses) as post, patch.dict(
+            os.environ, {"NVIDIA_API_KEY": "test-key"}, clear=True,
         ):
             story = moral_story.generate_story("A gentle teamwork story")
         self.assertEqual(len(story["scenes"]), 32)
-        self.assertEqual(post.call_args_list[0].args[0], moral_story.NVIDIA_CHAT_URL)
+        self.assertEqual(post.call_args_list[0].args[0], text_models.NVIDIA_URL)
         self.assertEqual(post.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer test-key")
         calls = [call.kwargs["json"] for call in post.call_args_list]
         self.assertEqual([call["max_tokens"] for call in calls], [32768, 49152])
         self.assertEqual(calls[0]["model"], "moonshotai/kimi-k3")
         self.assertFalse(calls[0]["stream"])
 
-    def test_story_generation_requires_nvidia_secret_before_network_access(self):
-        with patch.dict(os.environ, {"NVIDIA_API_KEY": ""}), patch.object(
-            moral_story.requests, "post",
+    def test_story_generation_requires_a_secret_before_network_access(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            text_models.requests, "post",
         ) as post:
             with self.assertRaisesRegex(RuntimeError, "NVIDIA_API_KEY"):
                 moral_story.generate_story("a story")
         post.assert_not_called()
+
+    @staticmethod
+    def completion(text):
+        return SimpleNamespace(status_code=200, json=lambda: {"choices": [{"message": {"content": text}}]})
+
+    def test_qwen_outline_guides_kimi_and_qwen_recovers_invalid_draft(self):
+        responses = [
+            self.completion("A lost basket"), self.completion("[]"),
+            self.completion(json.dumps(production_story())),
+        ]
+        with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "KIMI_API_KEY": "sk-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post:
+            story = moral_story.generate_story("Sharing")
+        self.assertEqual(len(story["scenes"]), 32)
+        plan, draft, retry = post.call_args_list
+        self.assertEqual(plan.args[0], text_models.DASHSCOPE_URL)
+        self.assertEqual(draft.args[0], text_models.MOONSHOT_URL)
+        self.assertIn("A lost basket", draft.kwargs["json"]["messages"][0]["content"])
+        self.assertEqual(retry.args[0], text_models.DASHSCOPE_URL)
+        self.assertIn("failed validation", retry.kwargs["json"]["messages"][0]["content"])
+        self.assertEqual(retry.kwargs["headers"]["Authorization"], "Bearer sk-qwen")
+
+    def test_qwen_only_writes_directly_using_nvidia_key(self):
+        with patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-test"}, clear=True), \
+             patch("text_models.requests.post", return_value=self.completion(json.dumps(production_story()))) as post:
+            moral_story.generate_story("A new friend")
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[0], text_models.NVIDIA_URL)
+        self.assertTrue(post.call_args.kwargs["json"]["model"].startswith("qwen/"))
+
+    def test_failed_outline_does_not_prevent_kimi_from_writing(self):
+        responses = [SimpleNamespace(status_code=429), self.completion(json.dumps(production_story()))]
+        with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "NVIDIA_API_KEY": "test"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post:
+            moral_story.generate_story("An apology")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k3")
+
+    def test_qwen_check_rejects_invalid_results_without_fallback(self):
+        for response in (SimpleNamespace(status_code=401), self.completion(""), self.completion("hello")):
+            with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "NVIDIA_API_KEY": "test"}, clear=True), \
+                 patch("text_models.requests.post", return_value=response) as post, \
+                 self.assertRaises(text_models.ModelError):
+                text_models.check_qwen()
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[0], text_models.DASHSCOPE_URL)
 
     def test_unsupported_visuals_and_missing_cast_fail_before_paid_narration(self):
         for field, value in (("location", "spaceship"), ("camera", "unknown"), ("prop", "dragon")):
@@ -137,7 +183,7 @@ class MoralStoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             moral_story.validate_story(moral_story.preview_story())
 
-    def test_preview_never_calls_claude_and_resumes_existing_timing(self):
+    def test_preview_never_calls_story_apis_and_resumes_existing_timing(self):
         async def fake_synthesis(*_args):
             return {"audio": "test.mp3", "duration": 3, "words": [{"text": "test", "start": 0, "end": 1}]}
 

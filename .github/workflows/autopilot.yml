@@ -9,7 +9,11 @@ on:
         description: 'Optional moral-story premise (blank = original dilemma)'
         default: ''
       preview:
-        description: 'Short narrated visual preview: no Kimi request and no YouTube upload'
+        description: 'Short narrated visual preview: no story API request and no YouTube upload'
+        type: boolean
+        default: false
+      check_qwen:
+        description: 'Only check Qwen Hindi generation; no Kimi, rendering or upload'
         type: boolean
         default: false
       publish:
@@ -17,7 +21,7 @@ on:
         type: boolean
         default: true
       recovery_run_id:
-        description: 'Optional previous run ID: reuse its story/audio instead of calling Kimi'
+        description: 'Optional previous run ID: reuse its story/audio instead of calling story APIs'
         default: ''
       confirm_not_uploaded:
         description: 'For production recovery only: I checked that this video was not already uploaded'
@@ -29,7 +33,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-qwen:
+    if: ${{ inputs.check_qwen }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'requests>=2.31,<3'
+      - name: Verify Qwen returns Hindi text
+        env:
+          QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
+          QWEN_MODEL: ${{ vars.QWEN_MODEL }}
+        run: python -c "from text_models import check_qwen; check_qwen()"
+
   prepare:
+    if: ${{ !inputs.check_qwen }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -48,13 +71,8 @@ jobs:
       - name: Install story, speech and video dependencies
         timeout-minutes: 10
         run: pip install -r requirements-moral.txt
-      - name: Check Kimi credential before story generation
-        if: ${{ !inputs.preview }}
-        env:
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-        run: python -c "import os; assert os.environ.get('NVIDIA_API_KEY', '').strip(), 'NVIDIA_API_KEY Actions secret is required'"
       - name: Check YouTube authorization before story generation
-        if: ${{ !inputs.preview }}
+        if: ${{ !inputs.preview && (github.event_name == 'schedule' || inputs.publish) }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -77,8 +95,12 @@ jobs:
           github-token: ${{ github.token }}
       - name: Write original moral story and timed Hindi narration
         env:
+          QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
+          QWEN_MODEL: ${{ vars.QWEN_MODEL }}
+          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+          KIMI_MODEL: ${{ vars.KIMI_MODEL }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL || 'moonshotai/kimi-k3' }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
           TOPIC: ${{ inputs.custom_prompt }}
           PREVIEW: ${{ inputs.preview }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}

@@ -17,7 +17,6 @@ from pathlib import Path
 
 import numpy as np
 import requests
-import anthropic
 import edge_tts
 from dotenv import load_dotenv
 from PIL import Image
@@ -32,9 +31,10 @@ from moviepy.editor import (
 import moviepy.video.fx.all as vfx
 import moviepy.audio.fx.all as afx
 from storyboard import STORYBOARD_RULES, direct_storyboard
+from text_models import TextModel, configured_models
 
-CLAUDE_JSON_MAX_TOKENS = 8192
-CLAUDE_SELECTOR_MAX_TOKENS = 1024
+JSON_MAX_TOKENS = 8192
+SELECTOR_MAX_TOKENS = 1024
 CLAYMATION_STYLE = (
     "Original anime-inspired claymation: expressive anime silhouettes and facial features sculpted "
     "from tactile modeling clay, visible soft fingerprints and gentle surface irregularities, matte "
@@ -100,38 +100,6 @@ def clean_json_response(raw_text: str) -> dict:
     if start != -1 and end != -1:
         cleaned = cleaned[start : end + 1]
     return json.loads(cleaned)
-
-
-def anthropic_response_text(response) -> str:
-    content = getattr(response, "content", None)
-    if content is None and isinstance(response, dict):
-        content = response.get("content", [])
-    content = content or []
-    text_blocks = []
-    for block in content:
-        if isinstance(block, dict):
-            block_type = block.get("type")
-            text = block.get("text")
-        else:
-            block_type = getattr(block, "type", None)
-            text = getattr(block, "text", None)
-        if block_type == "text" and isinstance(text, str) and text.strip():
-            text_blocks.append(text.strip())
-    if not text_blocks:
-        block_types = [
-            block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
-            for block in content
-        ]
-        stop_reason = (
-            response.get("stop_reason")
-            if isinstance(response, dict)
-            else getattr(response, "stop_reason", None)
-        )
-        raise ValueError(
-            "Claude response did not contain a text block "
-            f"(stop_reason={stop_reason!r}, block_types={block_types!r})."
-        )
-    return "\n".join(text_blocks)
 
 
 def calibrated_tts_rate(rate: str, duration: float, target_duration: float) -> str:
@@ -999,14 +967,11 @@ class WanApiHub:
             time.sleep(self.poll_interval)
 
 
-class ClaudeHealer:
-    """Use Claude to repair script data and calibrate narration length."""
+class ScriptHealer:
+    """Repair script data and calibrate narration length."""
 
-    def __init__(self, api_key: str, model: str):
-        if not api_key:
-            raise ValueError("CLAUDE_API_KEY is required.")
-        self.client = anthropic.Anthropic(api_key=api_key)
-        self.model = model
+    def __init__(self, editor: TextModel):
+        self.editor = editor
 
     def calibrate_hindi_duration(
         self, data: dict, current_dur: float, min_dur: float, max_dur: float, target_scenes: int
@@ -1014,7 +979,7 @@ class ClaudeHealer:
         action = "EXPAND" if current_dur < min_dur else "TIGHTEN"
         print(
             f"[Healer] Audio is {current_dur:.1f}s (target {min_dur:.0f}-{max_dur:.0f}s). "
-            f"Asking Claude to {action}..."
+            f"Asking {self.editor.name} to {action}..."
         )
         prompt = (
             f"This Hindi viral Short script lasted {current_dur:.1f} seconds, but it MUST land strictly "
@@ -1032,16 +997,11 @@ class ClaudeHealer:
             f"Current JSON:\n{json.dumps(data, ensure_ascii=False)}\nReturn ONLY raw JSON."
         )
         try:
-            res = self.client.messages.create(
-                model=self.model,
-                max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            calibrated = clean_json_response(anthropic_response_text(res))
+            calibrated = clean_json_response(self.editor.complete(prompt, JSON_MAX_TOKENS))
             if not isinstance(calibrated.get("script"), str) or not calibrated["script"].strip():
-                raise ValueError("Claude duration calibration returned no usable script.")
+                raise ValueError("Duration calibration returned no usable script.")
             if not isinstance(calibrated.get("scenes"), list) or not calibrated["scenes"]:
-                raise ValueError("Claude duration calibration returned no usable scenes.")
+                raise ValueError("Duration calibration returned no usable scenes.")
             return calibrated
         except Exception as error:
             print(
@@ -1067,25 +1027,18 @@ class ClaudeHealer:
             f"Fix the data so the step succeeds. {format_rule}"
         )
         try:
-            res = self.client.messages.create(
-                model=self.model,
-                max_tokens=CLAUDE_JSON_MAX_TOKENS,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            text = anthropic_response_text(res)
+            text = self.editor.complete(prompt, JSON_MAX_TOKENS)
             return clean_json_response(text) if expect_json else text
         except Exception as error:
             raise RuntimeError(
-                f"Claude could not repair the failed {step} output: {error}"
+                f"{self.editor.name} could not repair the failed {step} output: {error}"
             ) from error
 
 
 class APISafeguardManager:
     def __init__(self):
-        self.claude_key = os.getenv("CLAUDE_API_KEY", "")
-        self.claude_model = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
-        if not self.claude_key:
-            raise ValueError("CRITICAL: CLAUDE_API_KEY is missing in .env or GitHub Secrets.")
+        models = configured_models()
+        self.writer, self.editor = models[0], models[-1]
 
         self.hindi_voice = os.getenv("HINDI_VOICE", "hi-IN-MadhurNeural")
         self.hindi_rate = os.getenv("HINDI_VOICE_RATE", "+10%")
@@ -1094,7 +1047,7 @@ class APISafeguardManager:
         self.max_duration = float(os.getenv("MAX_VIDEO_DURATION", "64"))
         self.target_scenes = int(os.getenv("TARGET_SCENE_COUNT", "11"))
 
-        self.healer = ClaudeHealer(self.claude_key, self.claude_model)
+        self.healer = ScriptHealer(self.editor)
 
     def safe_call(self, func, step_name, data_context, expect_json=True, retries=2, **kwargs):
         for attempt in range(retries):
@@ -1542,13 +1495,7 @@ class PeakTrendCrawler:
         chosen_title = shortlist[0]["title"]
         chosen_angle = chosen_title
         try:
-            client = anthropic.Anthropic(api_key=sg.claude_key)
-            res = client.messages.create(
-                model=sg.claude_model,
-                max_tokens=CLAUDE_SELECTOR_MAX_TOKENS,
-                messages=[{"role": "user", "content": selector_prompt}],
-            )
-            picked = clean_json_response(anthropic_response_text(res))
+            picked = clean_json_response(sg.editor.complete(selector_prompt, SELECTOR_MAX_TOKENS))
 
             idx = max(0, min(len(shortlist) - 1, int(picked.get("chosen_index", 1)) - 1))
             chosen_title = shortlist[idx]["title"]
@@ -1568,7 +1515,6 @@ class PeakTrendCrawler:
 class IntelligenceCore:
     def __init__(self, sg: APISafeguardManager):
         self.sg = sg
-        self.claude = anthropic.Anthropic(api_key=sg.claude_key) if sg.claude_key else None
 
     def draft_hindi_viral(self, topic: str, context=None) -> dict:
         if isinstance(context, dict) and "script" in context and "scenes" in context:
@@ -1607,20 +1553,15 @@ YOUTUBE METADATA RULES:
 Return ONLY raw JSON with keys:
 "script", "scenes", "youtube_title", "youtube_description", "youtube_tags"
 """
-        print(f"[Tier 1] {self.sg.claude_model} crafting 1-min Hindi script ({n_scenes} scenes)...")
-        res = self.claude.messages.create(
-            model=self.sg.claude_model,
-            max_tokens=CLAUDE_JSON_MAX_TOKENS,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return clean_json_response(anthropic_response_text(res))
+        print(f"[Tier 1] {self.sg.writer.name} crafting 1-min Hindi script ({n_scenes} scenes)...")
+        return clean_json_response(self.sg.writer.complete(prompt, JSON_MAX_TOKENS))
 
     def enrich_cinematics(self, data: dict, context=None) -> dict:
         payload_data = context if isinstance(context, dict) else data
         n_scenes = self.sg.target_scenes
-        print("[Tier 2] Claude refining the Hindi hook and 3D scene prompts...")
+        print(f"[Tier 2] {self.sg.editor.name} refining the Hindi hook and 3D scene prompts...")
         system_prompt = (
-            "You are a suspense-story editor and anime-inspired claymation director polishing a Hindi YouTube Short drafted by Claude. "
+            "You are a suspense-story editor and anime-inspired claymation director polishing a Hindi YouTube Short. "
             "Preserve the core premise, factual anchors, real people or subjects, and causal plot. Make the first 2 seconds gripping, "
             "start on the most intriguing supported detail, and build around one easy-to-follow viewer question. "
             "Plant clues before reveals and deliver a new clue or mini-payoff every 5-7 seconds; each reveal must be "
@@ -1646,24 +1587,13 @@ Return ONLY raw JSON with keys:
             "Return ONLY raw JSON with the exact keys: 'script', 'scenes', "
             "'youtube_title', 'youtube_description', 'youtube_tags'."
         )
-        response = self.claude.messages.create(
-            model=self.sg.claude_model,
-            max_tokens=CLAUDE_JSON_MAX_TOKENS,
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        f"{system_prompt}\n\nDraft JSON:\n"
-                        f"{json.dumps(payload_data, ensure_ascii=False)}"
-                    ),
-                }
-            ],
-        )
+        prompt = f"{system_prompt}\n\nDraft JSON:\n{json.dumps(payload_data, ensure_ascii=False)}"
+        response = self.sg.editor.complete(prompt, JSON_MAX_TOKENS)
         try:
-            return clean_json_response(anthropic_response_text(response))
+            return clean_json_response(response)
         except json.JSONDecodeError as parse_error:
             print(
-                "[Tier 2] Claude returned malformed JSON; preserving the unrefined "
+                "[Tier 2] Editor returned malformed JSON; preserving the unrefined "
                 f"draft instead: {parse_error}"
             )
             return payload_data
@@ -2002,7 +1932,7 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
 
     scenes = direct_storyboard(data.get("scenes", []), topic)
     if not scenes:
-        raise RuntimeError("Claude returned no scenes to place in the render package.")
+        raise RuntimeError("No scenes to place in the render package.")
     scene_duration = max(3, math.ceil((duration + (len(scenes) - 1) * 0.25) / len(scenes)))
     envelopes = None
     if any(not scene.get("math_formula") for scene in scenes if isinstance(scene, dict)):
@@ -2021,7 +1951,7 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
     packaged_scenes = []
     for index, original_scene in enumerate(scenes, start=1):
         if not isinstance(original_scene, dict):
-            raise RuntimeError(f"Claude returned a non-object scene at index {index}.")
+            raise RuntimeError(f"Non-object scene at index {index}.")
         scene = dict(original_scene)
         scene["scene_index"] = index
         if envelopes is not None:
@@ -2090,13 +2020,13 @@ def build_smoke_render_package(package_path: str):
 
 async def main():
     parser = argparse.ArgumentParser(
-        description="Hindi educational Shorts engine with Claude, Blender, Manim, and LaTeX"
+        description="Hindi educational Shorts engine with Qwen, Kimi, Blender, Manim, and LaTeX"
     )
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument("--list-models", action="store_true", help="Print configured generation tools and exit")
     parser.add_argument(
         "--render-smoke-test", action="store_true",
-        help="Prepare 36 deterministic test frames without calling Claude or TTS",
+        help="Prepare 36 deterministic test frames without calling story APIs or TTS",
     )
     parser.add_argument(
         "--prepare-render-package",
@@ -2117,7 +2047,8 @@ async def main():
     if args.list_models:
         print(json.dumps(
             {
-                "script_generation": f"Claude ({sg.claude_model})",
+                "script_generation": sg.writer.model,
+                "script_editing": sg.editor.model,
                 "3d_animation": "Blender Cycles CPU claymation",
                 "math_animation": "Manim + LaTeX",
             },
@@ -2169,7 +2100,7 @@ async def main():
             print(
                 f"::warning::Hindi narration is {dur:.2f}s and the configured voice "
                 f"rate has reached {sg.hindi_rate}; keeping the current script instead "
-                "of spending another Claude call. This duration is valid for a YouTube Short."
+                "of spending another model call. This duration is valid for a YouTube Short."
             )
             break
         raise RuntimeError(

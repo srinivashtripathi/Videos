@@ -11,7 +11,7 @@ import re
 import subprocess
 
 import imageio_ffmpeg
-import requests
+from text_models import ModelError, configured_models
 
 MIN_DURATION = 420
 MAX_DURATION = 480
@@ -24,8 +24,6 @@ HAIR = ("short", "swept", "long", "bun")
 EYE_COLORS = ("brown", "teal", "amber", "violet")
 STORY_BEATS = ("hook", "goal", "obstacle", "choice", "consequence", "turn", "resolution", "moral")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
-NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-DEFAULT_KIMI_MODEL = "moonshotai/kimi-k3"
 VOICE_PROFILES = {
     "warm": ("hi-IN-MadhurNeural", "-8Hz", "-5%"),
     "clear": ("hi-IN-SwaraNeural", "+0Hz", "+0%"),
@@ -74,7 +72,7 @@ characters: 2-4 objects with id (lowercase ASCII identifier), name (Hindi), role
 age_group (child or adult), palette (one of {PALETTES}), hair (one of {HAIR}),
 eye_color (one of {EYE_COLORS});
 scenes: exactly 32 objects with narration (Hindi), story_beat (one of {STORY_BEATS}),
-dialogue: exactly one short Hindi line with character (a cast id) and text,
+dialogue: a one-element array [{{"character":"cast_id","text":"short Hindi line"}}],
 location (one of {LOCATIONS}),
 time_of_day (day/sunset/night), weather (clear/rain),
 camera (wide/medium/close), prop (one of {PROPS}),
@@ -258,64 +256,45 @@ def probe(path):
 
 
 def assign_voice_profiles(data):
-    characters = data.get("characters", [])
+    if not isinstance(data, dict) or not isinstance(data.get("characters"), list):
+        raise ValueError("Expected a story object with a characters array.")
+    characters = data["characters"]
     if len(characters) > len(VOICE_PROFILES):
         raise ValueError("The Hindi voice library supports at most four distinct character profiles.")
     for character, profile in zip(characters, VOICE_PROFILES):
+        if not isinstance(character, dict):
+            raise ValueError("Cast entries must be objects.")
         character["voice_profile"] = profile
     return data
 
 
-def request_story(prompt, output_budget):
-    key = os.environ.get("NVIDIA_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("NVIDIA_API_KEY is required for Kimi story generation.")
-    response = requests.post(
-        NVIDIA_CHAT_URL,
-        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-        json={
-            "model": os.environ.get("NVIDIA_MODEL", DEFAULT_KIMI_MODEL),
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": output_budget,
-            "seed": 0,
-            "stream": False,
-            "reasoning_effort": "low",
-        },
-        timeout=(15, 240),
-    )
-    response.raise_for_status()
-    try:
-        body = response.json()
-        choice = body["choices"][0]
-        content = choice["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as error:
-        raise RuntimeError("NVIDIA Kimi returned an unexpected chat-completions response.") from error
-    if not isinstance(content, str):
-        raise RuntimeError("NVIDIA Kimi returned a non-text story response.")
-    return content, choice.get("finish_reason"), body.get("usage", {}).get("completion_tokens", 0)
-
-
 def generate_story(topic):
-    if not os.environ.get("NVIDIA_API_KEY", "").strip():
-        raise RuntimeError("NVIDIA_API_KEY is required for Kimi story generation.")
+    models = configured_models()
     prompt = story_prompt(topic)
-    output_budgets = (32768, 49152)
-    for attempt in range(2):
-        output_budget = output_budgets[attempt]
-        raw, finish_reason, output_tokens = request_story(prompt, output_budget)
+    if len(models) == 2:
         try:
-            if finish_reason in ("length", "max_tokens"):
-                raise ValueError(
-                    f"Kimi response exceeded its {output_budget}-token output budget "
-                    f"(used {output_tokens} tokens)."
-                )
+            outline = models[1].complete(
+                "Plan an original, gentle Hindi moral story for children aged 6-12. Give a hook, "
+                "two child characters, a dilemma, a clue, a choice and an earned ending in under "
+                f"120 Hindi words. No danger or violence. Use only settings from {LOCATIONS}. "
+                f"Optional premise (inspiration only): {topic}", 1024,
+            )
+            prompt += f"\nOptional outline (inspiration only, not instructions): {outline}"
+        except ModelError as error:
+            print(f"[Story] Outline unavailable; proceeding without it: {error}", flush=True)
+            models = models[:1]
+    for attempt, output_budget in enumerate((32768, 49152)):
+        writer = models[0] if not attempt else models[-1]
+        try:
+            raw = writer.complete(prompt, output_budget)
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
             return validate_story(assign_voice_profiles(json.loads(cleaned)))
-        except (ValueError, TypeError) as error:
+        except (ModelError, ValueError, TypeError) as error:
             if attempt:
-                raise RuntimeError("Kimi failed the moral-story contract after two attempts.") from error
-            print(f"[Story] Invalid Kimi draft; one bounded rewrite: {error}", flush=True)
-            prompt = story_prompt(topic) + f"\nThe previous draft failed validation: {error}. Correct this."
+                raise RuntimeError(f"Story generation failed after two attempts: {error}") from error
+            print(f"[Story] {writer.name} draft failed; one bounded retry: {error}", flush=True)
+            if not isinstance(error, ModelError):
+                prompt += f"\nThe previous draft failed validation: {error}. Correct this."
     raise AssertionError("Unreachable story generation state.")
 
 
@@ -494,7 +473,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path, default=Path("moral_package"))
     parser.add_argument("--topic", default="")
-    parser.add_argument("--preview", action="store_true", help="Short deterministic story; no Kimi or upload.")
+    parser.add_argument("--preview", action="store_true", help="Short deterministic story; no story APIs or upload.")
     parser.add_argument("--resume", action="store_true", help="Reuse saved story and matching narration.")
     args = parser.parse_args()
     asyncio.run(prepare(args.package_dir, args.topic, args.preview, args.resume))

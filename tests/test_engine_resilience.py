@@ -12,29 +12,17 @@ import engine
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
-    def test_api_safeguards_only_require_claude(self):
-        environment = {
-            "CLAUDE_API_KEY": "claude-key",
-            "NVIDIA_API_KEY": "ignored",
-            "KIMI_API_KEY": "ignored",
-            "FLUX_API_KEY": "ignored",
-            "WAN_API_KEY": "ignored",
-            "FAL_KEY": "ignored",
-        }
-        with (
-            patch.dict(os.environ, environment, clear=True),
-            patch("engine.ClaudeHealer", return_value=object()) as healer,
-        ):
+    def test_api_safeguards_route_writing_to_kimi_and_editing_to_qwen(self):
+        with patch.dict(os.environ, {"KIMI_API_KEY": "sk-kimi", "QWEN_API_KEY": "sk-qwen"}, clear=True):
             safeguards = engine.APISafeguardManager()
 
-        self.assertEqual(safeguards.claude_model, "claude-sonnet-5-5")
-        self.assertEqual(safeguards.claude_key, "claude-key")
-        healer.assert_called_once_with("claude-key", "claude-sonnet-5-5")
-        self.assertFalse(any(key in safeguards.__dict__ for key in ("nvidia", "kimi", "flux", "wan")))
+        self.assertEqual(safeguards.writer.name, "Kimi")
+        self.assertEqual(safeguards.editor.name, "Qwen")
+        self.assertIs(safeguards.healer.editor, safeguards.editor)
 
-    def test_api_safeguards_fail_when_claude_key_is_missing(self):
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(ValueError, "CLAUDE_API_KEY"):
+    def test_api_safeguards_do_not_fall_back_to_claude(self):
+        with patch.dict(os.environ, {"CLAUDE_API_KEY": "unused"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "QWEN_API_KEY"):
                 engine.APISafeguardManager()
 
     def test_blender_scene_render_is_routed_through_renderer_and_validated(self):
@@ -97,36 +85,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         manim.assert_called_once_with(r"E = mc^2", "scene_2.mp4")
         blender.assert_not_called()
 
-    def test_anthropic_response_skips_thinking_blocks(self):
-        response = SimpleNamespace(
-            content=[
-                SimpleNamespace(type="thinking"),
-                SimpleNamespace(type="text", text='{"script": "A story"}'),
-            ]
-        )
-
-        self.assertEqual(engine.anthropic_response_text(response), '{"script": "A story"}')
-
-    def test_anthropic_response_reads_mapping_blocks(self):
-        response = {
-            "content": [
-                {"type": "thinking", "thinking": "draft"},
-                {"type": "text", "text": "  A story  "},
-            ]
-        }
-
-        self.assertEqual(engine.anthropic_response_text(response), "A story")
-
-    def test_anthropic_response_requires_a_text_block(self):
-        response = SimpleNamespace(
-            content=[SimpleNamespace(type="thinking")],
-            stop_reason="max_tokens",
-        )
-
-        with self.assertRaisesRegex(ValueError, "stop_reason='max_tokens'.*block_types"):
-            engine.anthropic_response_text(response)
-
-    def test_claude_enrichment_preserves_draft_if_response_json_is_malformed(self):
+    def test_enrichment_preserves_draft_if_response_json_is_malformed(self):
         draft = {
             "script": "यह एक मौलिक हिंदी विज्ञान कहानी है।",
             "scenes": [{"image_prompt": "a planet", "motion_prompt": "rotates slowly"}],
@@ -134,47 +93,27 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             "youtube_description": "समय कैसे बदलता है? #Shorts",
             "youtube_tags": ["विज्ञान"],
         }
-        claude = SimpleNamespace(
-            messages=SimpleNamespace(
-                create=lambda **kwargs: SimpleNamespace(
-                    content=[SimpleNamespace(type="text", text='{"broken": true,}')]
-                )
-            )
-        )
         safeguards = SimpleNamespace(
-            claude_key="claude-key",
-            claude_model="claude-sonnet-5-5",
+            editor=SimpleNamespace(name="Qwen", complete=Mock(return_value='{"broken": true,}')),
             target_scenes=1,
         )
-
-        with patch("engine.anthropic.Anthropic", return_value=claude):
-            result = engine.IntelligenceCore(safeguards).enrich_cinematics(draft)
+        result = engine.IntelligenceCore(safeguards).enrich_cinematics(draft)
 
         self.assertEqual(result, draft)
 
-    def test_claude_json_repair_surfaces_api_failure(self):
-        claude = SimpleNamespace(
-            messages=SimpleNamespace(create=Mock(side_effect=RuntimeError("Claude unavailable")))
+    def test_json_repair_surfaces_api_failure(self):
+        healer = engine.ScriptHealer(
+            SimpleNamespace(name="Qwen", complete=Mock(side_effect=RuntimeError("Qwen unavailable")))
         )
-        with patch("engine.anthropic.Anthropic", return_value=claude):
-            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
 
         with self.assertRaisesRegex(RuntimeError, "could not repair the failed generated JSON"):
             healer.fix_error("generated JSON", "requested topic", "invalid JSON")
 
-    def test_duration_calibration_preserves_story_when_claude_returns_malformed_json(self):
+    def test_duration_calibration_preserves_story_on_malformed_json(self):
         data = {"script": "मौजूदा हिंदी कहानी।", "scenes": [{"image_prompt": "planet"}]}
-        claude = SimpleNamespace(
-            messages=SimpleNamespace(
-                create=Mock(
-                    return_value=SimpleNamespace(
-                        content=[SimpleNamespace(type="text", text='{"script": "broken",}')]
-                    )
-                )
-            )
+        healer = engine.ScriptHealer(
+            SimpleNamespace(name="Qwen", complete=Mock(return_value='{"script": "broken",}'))
         )
-        with patch("engine.anthropic.Anthropic", return_value=claude):
-            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
 
         with patch("builtins.print") as log:
             result = healer.calibrate_hindi_duration(data, 67, 57, 64, 11)
@@ -184,23 +123,21 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             any("preserving the existing story" in str(call) for call in log.call_args_list)
         )
 
-    def test_duration_calibration_preserves_story_when_claude_api_fails(self):
+    def test_duration_calibration_preserves_story_when_editor_api_fails(self):
         data = {"script": "मौजूदा हिंदी कहानी।", "scenes": [{"image_prompt": "planet"}]}
-        claude = SimpleNamespace(
-            messages=SimpleNamespace(create=Mock(side_effect=RuntimeError("Claude unavailable")))
+        healer = engine.ScriptHealer(
+            SimpleNamespace(name="Qwen", complete=Mock(side_effect=RuntimeError("Qwen unavailable")))
         )
-        with patch("engine.anthropic.Anthropic", return_value=claude):
-            healer = engine.ClaudeHealer("claude-key", "claude-sonnet-5-5")
 
         with patch("builtins.print") as log:
             result = healer.calibrate_hindi_duration(data, 67, 57, 64, 11)
 
         self.assertIs(result, data)
         self.assertTrue(
-            any("Claude unavailable" in str(call) for call in log.call_args_list)
+            any("Qwen unavailable" in str(call) for call in log.call_args_list)
         )
 
-    async def test_saturated_tts_rate_skips_another_claude_call_for_valid_short(self):
+    async def test_saturated_tts_rate_skips_another_model_call_for_valid_short(self):
         data = {
             "script": "एक मौजूदा कहानी।",
             "scenes": [{"image_prompt": "planet", "motion_prompt": "orbit"}],
@@ -289,7 +226,7 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             )
 
     def test_scheduled_run_uses_evergreen_fallback_when_all_sources_are_empty(self):
-        safeguards = SimpleNamespace(claude_key="claude-key", claude_model="claude-sonnet-5-5")
+        safeguards = SimpleNamespace()
         with (
             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
             patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
@@ -329,27 +266,15 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_scheduled_topic_preference_does_not_exclude_other_fresh_topics(self):
-        safeguards = SimpleNamespace(claude_key="claude-key", claude_model="claude-sonnet-5-5")
+        safeguards = SimpleNamespace(editor=SimpleNamespace(complete=Mock(
+            return_value='{"chosen_index": 1, "viral_hindi_angle": "A funny historical angle"}'
+        )))
         candidate = {
             "title": "A funny historical story about an unexpected invention",
             "source": "GoogleNews-GB-history",
             "domain": "history",
             "base_score": 80,
         }
-        selector = SimpleNamespace(
-            messages=SimpleNamespace(
-                create=Mock(
-                    return_value=SimpleNamespace(
-                        content=[
-                            SimpleNamespace(
-                                type="text",
-                                text='{"chosen_index": 1, "viral_hindi_angle": "A funny historical angle"}',
-                            )
-                        ]
-                    )
-                )
-            )
-        )
         with (
             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
             patch.object(engine.PeakTrendCrawler, "_load_used_topics", return_value=set()),
@@ -358,11 +283,11 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(engine.PeakTrendCrawler, "_fetch_reddit_velocity", return_value=[]),
             patch.object(engine.PeakTrendCrawler, "_scheduled_topic_domain", return_value="mathematics"),
             patch.object(engine.PeakTrendCrawler, "_save_used_topic"),
-            patch("engine.anthropic.Anthropic", return_value=selector),
         ):
             topic = engine.PeakTrendCrawler.get_best_viral_topic(safeguards)
 
         self.assertIn(candidate["title"], topic)
+        self.assertIn("A funny historical angle", topic)
 
     def test_global_news_sources_cover_multiple_regions_and_interest_queries(self):
         response = SimpleNamespace(
@@ -412,25 +337,20 @@ class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
             "youtube_tags": ["विज्ञान"],
         }
 
-        def create_message(**kwargs):
-            prompt_texts.append(kwargs["messages"][0]["content"])
-            return SimpleNamespace(
-                content=[SimpleNamespace(type="text", text=json.dumps(output, ensure_ascii=False))]
-            )
+        def create_message(prompt, max_tokens):
+            prompt_texts.append(prompt)
+            return json.dumps(output, ensure_ascii=False)
 
         safeguards = SimpleNamespace(
-            claude_key="claude-key",
-            claude_model="claude-sonnet-5-5",
+            writer=SimpleNamespace(name="Kimi", complete=create_message),
+            editor=SimpleNamespace(name="Qwen", complete=create_message),
             target_scenes=1,
         )
-        with patch(
-            "engine.anthropic.Anthropic",
-            return_value=SimpleNamespace(messages=SimpleNamespace(create=create_message)),
-        ):
-            intelligence = engine.IntelligenceCore(safeguards)
-            intelligence.draft_hindi_viral("एक मज़ेदार अंतरिक्ष कहानी")
-            intelligence.enrich_cinematics(output)
+        intelligence = engine.IntelligenceCore(safeguards)
+        intelligence.draft_hindi_viral("एक मज़ेदार अंतरिक्ष कहानी")
+        intelligence.enrich_cinematics(output)
 
+        self.assertEqual(len(prompt_texts), 2)
         self.assertTrue(all("claymation" in prompt.lower() for prompt in prompt_texts))
         self.assertTrue(all("anime-inspired" in prompt.lower() for prompt in prompt_texts))
         self.assertTrue(all("fingerprints" in prompt.lower() for prompt in prompt_texts))
