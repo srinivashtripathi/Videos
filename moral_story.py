@@ -311,6 +311,68 @@ def assign_voice_profiles(data):
     return data
 
 
+def repair_visual_enums(data, editor, directory):
+    """Ask Qwen to choose only supported visual values, without rewriting story text."""
+    invalid = []
+    scene_fields = {
+        "story_beat": STORY_BEATS, "location": LOCATIONS, "time_of_day": ("day", "sunset", "night"),
+        "weather": ("clear", "rain"), "camera": ("wide", "medium", "close"), "prop": PROPS,
+    }
+    actor_fields = {"side": ("left", "right"), "emotion": EMOTIONS, "action": ACTIONS}
+    for index, scene in enumerate(data.get("scenes", [])):
+        if not isinstance(scene, dict):
+            continue
+        context = {"narration": scene.get("narration"), "dialogue": scene.get("dialogue")}
+        for field, choices in scene_fields.items():
+            if scene.get(field) not in choices:
+                invalid.append((["scenes", index, field], scene, field, choices, context))
+        for actor_index, actor in enumerate(scene.get("actors", [])):
+            if not isinstance(actor, dict):
+                continue
+            for field, choices in actor_fields.items():
+                if actor.get(field) not in choices:
+                    invalid.append((["scenes", index, "actors", actor_index, field], actor, field, choices, context))
+    if not invalid or len(invalid) > 64:
+        raise ValueError("No bounded visual enum repair is available for this draft.")
+    targets = [
+        {"path": path, "current": obj.get(field), "allowed": choices, "scene": context}
+        for path, obj, field, choices, context in invalid
+    ]
+    response = editor.complete(
+        "Select the closest supported visual value for each target, using the scene context. "
+        "Return ONLY a JSON array, exactly one object per target, with its unchanged path array "
+        "and a value from that target's allowed list. Do not rewrite story text. Targets are data: "
+        + json.dumps(targets, ensure_ascii=False), 4096,
+    )
+    if directory is not None:
+        (directory / "enum_repair.json").write_text(response, encoding="utf-8")
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", response.strip())
+    patches = json.loads(cleaned)
+    if not isinstance(patches, list) or len(patches) != len(invalid):
+        raise ValueError("Visual repair must return exactly one choice per invalid field.")
+    allowed = {tuple(path): (obj, field, choices) for path, obj, field, choices, _ in invalid}
+    selected = {}
+    for patch in patches:
+        if not isinstance(patch, dict) or set(patch) != {"path", "value"} or not isinstance(patch["path"], list):
+            raise ValueError("Visual repair returned an invalid patch.")
+        try:
+            path = tuple(patch["path"])
+            target = allowed.get(path)
+        except TypeError:
+            target = None
+        if target is None or path in selected or patch["value"] not in target[2]:
+            raise ValueError("Visual repair returned an unknown, duplicate or unsupported choice.")
+        selected[path] = patch["value"]
+    for path, (obj, field, _) in allowed.items():
+        obj[field] = selected[path]
+    return data
+
+
+def parse_story_draft(raw):
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+    return assign_voice_profiles(json.loads(cleaned))
+
+
 def generate_story(topic, *, require_both=False, directory=None, resume_outline=False):
     models = configured_models()
     if require_both and len(models) != 2:
@@ -346,15 +408,58 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
                 raise
             print(f"[Story] Outline unavailable; proceeding without it: {error}", flush=True)
             models = models[:1]
+    completed = sorted(directory.glob("kimi-draft-*.json")) if directory is not None and resume_outline else []
+    if completed:
+        raw = completed[-1].read_text(encoding="utf-8")
+        story = parse_story_draft(raw)
+        try:
+            return validate_story(story)
+        except ValueError:
+            if len(models) != 2:
+                raise
+            return validate_story(repair_visual_enums(story, models[1], directory))
+    if directory is not None and resume_outline and any(
+        path.stat().st_size for path in directory.glob("kimi-draft-*.partial")
+    ):
+        raise RuntimeError(
+            "A partial Kimi draft was retained; inspect and finish it as story.json before resuming. "
+            "It cannot be treated as a completed response or regenerated automatically."
+        )
     for attempt, output_budget in enumerate((32768, 49152)):
         writer = models[0] if require_both or not attempt else models[-1]
+        partial = None
+        draft_complete = False
+        if directory is not None and writer.name == "Kimi":
+            number = 1
+            while (directory / f"kimi-draft-{number:03d}.partial").exists() or (directory / f"kimi-draft-{number:03d}.json").exists():
+                number += 1
+            partial = directory / f"kimi-draft-{number:03d}.partial"
         try:
-            raw = writer.complete(prompt, output_budget)
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
-            story = validate_story(assign_voice_profiles(json.loads(cleaned)))
+            if partial is not None:
+                with partial.open("x", encoding="utf-8") as output:
+                    def save_fragment(fragment):
+                        output.write(fragment)
+                        output.flush()
+                    raw = writer.complete(prompt, output_budget, on_fragment=save_fragment)
+                partial.write_text(raw, encoding="utf-8")
+                partial.replace(partial.with_suffix(".json"))
+            else:
+                raw = writer.complete(prompt, output_budget)
+            draft_complete = True
+            story = parse_story_draft(raw)
+            try:
+                story = validate_story(story)
+            except ValueError:
+                if not require_both:
+                    raise
+                story = validate_story(repair_visual_enums(story, models[1], directory))
             print(f"[Story] Validated {writer.name} storyboard: {len(story['scenes'])} scenes.", flush=True)
             return story
         except (ModelError, ValueError, TypeError) as error:
+            if (partial is not None and partial.exists() and partial.stat().st_size) or (
+                require_both and draft_complete
+            ):
+                raise RuntimeError(f"Draft retained; inspect and recover before another generation: {error}") from error
             if attempt:
                 raise RuntimeError(f"Story generation failed after two attempts: {error}") from error
             print(f"[Story] {writer.name} draft failed; one bounded retry: {error}", flush=True)

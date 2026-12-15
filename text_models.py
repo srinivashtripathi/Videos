@@ -17,7 +17,7 @@ class ModelError(RuntimeError):
     """A provider could not return a complete text response."""
 
 
-def read_kimi_stream(response, label, max_tokens, deadline):
+def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
     content = []
     finish_reason = None
     done = False
@@ -46,6 +46,8 @@ def read_kimi_stream(response, label, max_tokens, deadline):
                 if size > 8_000_000:
                     raise ModelError(f"{label}: streamed response exceeded size limit")
                 content.append(fragment)
+                if on_fragment is not None:
+                    on_fragment(fragment)
             if choice.get("finish_reason") is not None:
                 finish_reason = choice["finish_reason"]
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
@@ -83,7 +85,7 @@ class TextModel:
     model: str
     key: str = field(repr=False)
 
-    def complete(self, prompt, max_tokens):
+    def complete(self, prompt, max_tokens, *, on_fragment=None):
         streaming = self.name == "Kimi" and self.url == NVIDIA_URL
         payload = {
             "model": self.model,
@@ -112,7 +114,7 @@ class TextModel:
                 raise ModelError(f"{label}: HTTP {response.status_code}")
             if streaming:
                 try:
-                    return read_kimi_stream(response, label, payload["max_tokens"], deadline)
+                    return read_kimi_stream(response, label, payload["max_tokens"], deadline, on_fragment)
                 finally:
                     response.close()
         except requests.RequestException as error:
