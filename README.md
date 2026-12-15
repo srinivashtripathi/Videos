@@ -31,6 +31,8 @@ No NVIDIA, Kimi, FLUX, Wan, fal.ai, or ComfyUI secret is used by this pipeline. 
 
 Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a run. Normal runs upload publicly. No scheduled executions are configured.
 
+Normal runs verify the YouTube OAuth refresh token before calling Claude or generating narration. Expired, revoked, or mismatched credentials stop preparation without spending Claude credits. This check does not guarantee upload quota, permissions, or later service availability.
+
 - **frames_per_chunk**: defaults to 12 (one second at 12 fps); choose fewer frames on slower runners. Values 1-60 are supported, subject to GitHub's 256-job matrix limit. Jobs beyond the concurrency limit queue normally.
 - **smoke_test**: enable this to render a deterministic 36-frame, three-second sample with pulsed test audio, then assemble it into an artifact. This mode makes **no Claude or Edge TTS calls and never uploads to YouTube**. It exercises the same assets, frame worker, denoiser, frame validation, encoding and assembly path.
 
@@ -66,3 +68,16 @@ python get_refresh_token.py
 ```
 
 Save the printed refresh token and matching client credentials as the GitHub secrets above. External API/quota failures are outside this repository's control.
+
+### Expired authorization and upload recovery
+
+If Google returns `invalid_grant: Token has been expired or revoked`, a new authorization is required; retrying the same token cannot repair it. For an external OAuth consent app left in **Testing**, these refresh tokens normally expire after seven days. Configure the consent app for **Production** if appropriate, then run `python get_refresh_token.py` locally and replace `YOUTUBE_REFRESH_TOKEN` in GitHub Actions secrets. Keep `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` matched to that OAuth client. Never paste tokens into chat, issues, or source code.
+
+If rendering already succeeded and only `stitch-and-publish` failed at authorization, update the secret and choose **Re-run failed jobs** on that existing run while its one-day artifacts are available. This reuses the saved story, narration and rendered frames without another Claude call or Blender render. This recovery applies to a confirmed authorization rejection before upload; investigate any uncertain upload outcome before retrying to avoid duplicate videos.
+
+Alternatively, download the `story-tellers-short` video artifact and the `render-package` metadata before they expire. With the three YouTube credentials set in your local environment, upload those saved files:
+
+```shell
+python youtube_uploader.py --check-auth
+python youtube_uploader.py --video final_hindi_short.mp4 --metadata render_package/video_meta.json
+```

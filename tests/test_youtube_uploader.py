@@ -7,9 +7,12 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from get_refresh_token import main as authorize_youtube
 from youtube_uploader import (
+    check_auth,
     credentials_from_environment,
     load_metadata,
+    main,
     make_video_body,
     publish_video,
     upload_video,
@@ -17,6 +20,70 @@ from youtube_uploader import (
 
 
 class YouTubeUploaderTests(unittest.TestCase):
+    def test_authorization_requests_fresh_offline_consent(self):
+        with (
+            patch("get_refresh_token.InstalledAppFlow") as flow_type,
+            redirect_stdout(StringIO()),
+        ):
+            authorize_youtube()
+
+        flow_type.from_client_secrets_file.return_value.run_local_server.assert_called_once_with(
+            port=0, access_type="offline", prompt="consent"
+        )
+
+    def test_authorization_rejects_missing_refresh_token(self):
+        with (
+            patch("get_refresh_token.InstalledAppFlow") as flow_type,
+            redirect_stdout(StringIO()) as output,
+        ):
+            flow = flow_type.from_client_secrets_file.return_value
+            flow.run_local_server.return_value.refresh_token = None
+            with self.assertRaisesRegex(RuntimeError, "did not return a refresh token"):
+                authorize_youtube()
+
+        self.assertNotIn("YOUR YOUTUBE_REFRESH_TOKEN IS", output.getvalue())
+
+    def test_check_auth_refreshes_without_uploading(self):
+        credentials = Mock()
+        with (
+            patch("youtube_uploader.credentials_from_environment", return_value=credentials),
+            patch("google.auth.transport.requests.Request") as request,
+            patch("googleapiclient.discovery.build") as build,
+            redirect_stdout(StringIO()) as output,
+        ):
+            check_auth()
+
+        credentials.refresh.assert_called_once_with(request.return_value)
+        build.assert_not_called()
+        self.assertIn("OAuth refresh succeeded", output.getvalue())
+
+    def test_check_auth_explains_how_to_replace_revoked_token(self):
+        from google.auth.exceptions import RefreshError
+
+        credentials = Mock()
+        credentials.refresh.side_effect = RefreshError("invalid_grant")
+        with (
+            patch("youtube_uploader.credentials_from_environment", return_value=credentials),
+            patch("google.auth.transport.requests.Request"),
+            self.assertRaisesRegex(RuntimeError, "replace YOUTUBE_REFRESH_TOKEN") as caught,
+        ):
+            check_auth()
+
+        self.assertIsInstance(caught.exception.__cause__, RefreshError)
+
+    def test_check_auth_cli_does_not_upload_or_publish(self):
+        with (
+            patch("sys.argv", ["youtube_uploader.py", "--check-auth"]),
+            patch("youtube_uploader.check_auth") as check,
+            patch("youtube_uploader.upload_video") as upload,
+            patch("youtube_uploader.publish_video") as publish,
+        ):
+            main()
+
+        check.assert_called_once_with()
+        upload.assert_not_called()
+        publish.assert_not_called()
+
     def test_video_body_uses_public_visibility(self):
         body = make_video_body(
             {"title": "Short #Shorts", "description": "Description", "tags": ["shorts"]}

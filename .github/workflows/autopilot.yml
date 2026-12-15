@@ -77,6 +77,15 @@ jobs:
       - name: Install Python packages
         run: pip install -r requirements.txt
 
+      - name: Check YouTube authorization before generating a story
+        if: ${{ !inputs.smoke_test }}
+        timeout-minutes: 3
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python youtube_uploader.py --check-auth
+
       - name: Cache reusable character and set library
         uses: actions/cache@v4
         with:

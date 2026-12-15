@@ -54,6 +54,22 @@ def credentials_from_environment():
     )
 
 
+def check_auth() -> None:
+    from google.auth.exceptions import RefreshError
+    from google.auth.transport.requests import Request
+
+    credentials = credentials_from_environment()
+    try:
+        credentials.refresh(Request())
+    except RefreshError as exc:
+        raise RuntimeError(
+            "YouTube authorization failed. Run python get_refresh_token.py with "
+            "the matching OAuth client, then replace YOUTUBE_REFRESH_TOKEN in "
+            "GitHub Actions secrets. See README.md for upload recovery."
+        ) from exc
+    print("YouTube OAuth refresh succeeded.")
+
+
 def upload_video(video_path: Path, metadata_path: Path) -> str:
     if not video_path.is_file():
         raise FileNotFoundError(f"Rendered video not found: {video_path}")
@@ -106,12 +122,20 @@ def main():
     parser = argparse.ArgumentParser(description="Upload videos to YouTube publicly.")
     parser.add_argument("--video", type=Path, default=Path("final_hindi_short.mp4"))
     parser.add_argument("--metadata", type=Path, default=Path("video_meta.json"))
-    parser.add_argument(
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument(
+        "--check-auth",
+        action="store_true",
+        help="Verify OAuth refresh without generating or uploading a video.",
+    )
+    operation.add_argument(
         "--publish-video-id",
         help="Set an existing YouTube video's visibility to public without uploading another video.",
     )
     args = parser.parse_args()
-    if args.publish_video_id:
+    if args.check_auth:
+        check_auth()
+    elif args.publish_video_id:
         publish_video(args.publish_video_id)
     else:
         upload_video(args.video, args.metadata)

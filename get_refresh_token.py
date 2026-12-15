@@ -14,7 +14,12 @@ def main():
     )
     
     # This opens a local server and your web browser for authentication
-    credentials = flow.run_local_server(port=0)
+    credentials = flow.run_local_server(port=0, access_type="offline", prompt="consent")
+    if not credentials.refresh_token:
+        raise RuntimeError(
+            "Google did not return a refresh token. Reauthorize with the matching "
+            "OAuth client before updating YOUTUBE_REFRESH_TOKEN."
+        )
     
     # Print the Refresh Token to your terminal
     print("\n" + "="*50)
