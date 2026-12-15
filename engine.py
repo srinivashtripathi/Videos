@@ -1592,6 +1592,8 @@ STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
 - "image_prompt": {CLAYMATION_STYLE} Depict the exact story beat with a strong focal subject, readable foreground and background, and a distinct composition. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale; no establishing shot or title card.
 - "motion_prompt": Animate the exact story beat as expressive anime-inspired claymation, using deliberate frame-by-frame poses, readable silhouettes, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
+- "environment": Select one available reusable set: "Studio", "Space", "History", or "Lab".
+- "character_action": Select one baked character action: "Idle", "Talking", "Walking", or "Surprised". A consistent stylized presenter illustrates the narration; avoid promising unavailable characters or custom physical simulations.
 - "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
@@ -1837,10 +1839,7 @@ class Assembler:
     @staticmethod
     def _build_video_scene(vid_path: str, scene_dur: float):
         clip = VideoFileClip(vid_path).without_audio()
-        if clip.duration < scene_dur:
-            clip = clip.fx(vfx.loop, duration=scene_dur)
-        else:
-            clip = clip.subclip(0, scene_dur)
+        clip = clip.fx(vfx.speedx, factor=clip.duration / scene_dur)
         return Assembler._cover_fit(clip, CANVAS_SIZE, overscan=1.0).set_duration(scene_dur)
 
     @staticmethod
@@ -1955,6 +1954,8 @@ class Assembler:
 
 
 def save_youtube_metadata(enriched: dict, topic: str):
+    from prepare_assets import ASSET_CREDIT
+
     title = str(enriched.get("youtube_title") or f"{topic[:75]} #Shorts").strip()
     if "#shorts" not in title.lower():
         title = f"{title[:90]} #Shorts"
@@ -1971,6 +1972,10 @@ def save_youtube_metadata(enriched: dict, topic: str):
             ["shorts", "hindi story", "3d cgi", "viral hindi", "trending"],
         ),
     }
+    meta["youtube_description"] = (
+        meta["youtube_description"][: 4998 - len(ASSET_CREDIT)]
+        + "\n\n" + ASSET_CREDIT
+    )
     with open(META_OUTPUT_FILE, "w", encoding="utf-8") as mf:
         json.dump(meta, mf, ensure_ascii=False, indent=2)
     print(f"[Meta] Saved YouTube metadata -> {META_OUTPUT_FILE} | Title: {meta['youtube_title']}")
@@ -1994,12 +1999,29 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
     scenes = data.get("scenes", [])
     if not scenes:
         raise RuntimeError("Claude returned no scenes to place in the render package.")
+    scene_duration = max(3, math.ceil((duration + (len(scenes) - 1) * 0.25) / len(scenes)))
+    envelopes = None
+    if any(not scene.get("math_formula") for scene in scenes if isinstance(scene, dict)):
+        from animation_audio import narration_envelopes
+
+        wav_path = os.path.join(package_dir, "narration.wav")
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg is required to prepare narration lip-sync.")
+        subprocess.run(
+            [ffmpeg, "-y", "-i", audio_file, "-ac", "1", "-ar", "16000",
+             "-c:a", "pcm_s16le", wav_path],
+            check=True, capture_output=True, timeout=120,
+        )
+        envelopes = narration_envelopes(wav_path, len(scenes), scene_duration * 12)
     packaged_scenes = []
     for index, original_scene in enumerate(scenes, start=1):
         if not isinstance(original_scene, dict):
             raise RuntimeError(f"Claude returned a non-object scene at index {index}.")
         scene = dict(original_scene)
         scene["scene_index"] = index
+        if envelopes is not None:
+            scene["mouth_amplitudes"] = envelopes[index - 1]
         packaged_scenes.append(scene)
         if scene.get("math_formula"):
             kind, rendered_path = MediaEngine.generate_animated_scene(scene, index)
@@ -2013,7 +2035,7 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
         prepare_blender_scene(
             scene,
             os.path.join(package_dir, f"scene_{index}.blend"),
-            duration=5,
+            duration=scene_duration,
         )
 
     manifest = {
@@ -2021,7 +2043,7 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
         "audio_file": audio_name,
         "subtitle_file": "subs_hi.srt",
         "duration": float(duration),
-        "scene_duration": 5,
+        "scene_duration": scene_duration,
         "fps": 12,
         "scenes": packaged_scenes,
     }
@@ -2032,6 +2054,36 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
     return manifest_path
 
 
+def build_smoke_render_package(package_path: str):
+    import struct
+    import tempfile
+    import wave
+
+    data = {
+        "script": "Cycles CPU render smoke test.",
+        "youtube_title": "Render smoke test #Shorts",
+        "scenes": [{
+            "image_prompt": "A clay presenter on the space set.",
+            "environment": "Space",
+            "character_action": "Talking",
+        }],
+    }
+    save_youtube_metadata(data, "Render smoke test")
+    with tempfile.TemporaryDirectory() as directory:
+        audio_path = os.path.join(directory, "test.wav")
+        samples = [
+            int(6000 * math.sin(2 * math.pi * 440 * index / 16000))
+            if (index // 4000) % 2 else 0
+            for index in range(3 * 16000)
+        ]
+        with wave.open(audio_path, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+        return build_render_package(data, "Render smoke test", audio_path, 3.0, package_path)
+
+
 async def main():
     parser = argparse.ArgumentParser(
         description="Hindi educational Shorts engine with Claude, Blender, Manim, and LaTeX"
@@ -2039,12 +2091,22 @@ async def main():
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument("--list-models", action="store_true", help="Print configured generation tools and exit")
     parser.add_argument(
+        "--render-smoke-test", action="store_true",
+        help="Prepare 36 deterministic test frames without calling Claude or TTS",
+    )
+    parser.add_argument(
         "--prepare-render-package",
         type=str,
         default=None,
         help="Generate the storyboard, audio, captions, and Blender scenes for the render farm",
     )
     args = parser.parse_args()
+
+    if args.render_smoke_test:
+        if not args.prepare_render_package:
+            parser.error("--render-smoke-test requires --prepare-render-package")
+        build_smoke_render_package(args.prepare_render_package)
+        return
 
     sg = APISafeguardManager()
 

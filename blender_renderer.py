@@ -64,6 +64,7 @@ def _blender_executable() -> str:
 def _scene_data(scene: dict | str) -> dict:
     source = scene if isinstance(scene, dict) else {"image_prompt": str(scene)}
     return {
+        **source,
         "image_prompt": str(source.get("image_prompt", "")),
         "motion_prompt": str(source.get("motion_prompt", "")),
         "scene_index": int(source.get("scene_index", 1)),
@@ -94,12 +95,13 @@ def prepare_blender_scene(
     input_path = output.with_name(f"{output.stem}.scene.json")
     temporary_output = output.with_name(f"{output.stem}.part.blend")
     script = Path(__file__).with_name("blender_scene.py")
-    scene_duration = max(3, min(8, int(duration)))
+    scene_duration = max(3, int(duration))
     scene_data = _scene_data(scene)
-    hdri_path = _studio_hdri_path()
-    if hdri_path:
-        scene_data["hdri_path"] = hdri_path
+    from prepare_assets import LIBRARY_PATH
 
+    scene_data["asset_library"] = str(
+        Path(os.getenv("BLENDER_ASSET_LIBRARY", str(LIBRARY_PATH))).resolve()
+    )
     try:
         input_path.write_text(json.dumps(scene_data), encoding="utf-8")
         command = [
@@ -159,6 +161,8 @@ def render_prepared_scene(
     output_prefix: str,
     frame_count: int,
     timeout: int | None = None,
+    start_frame: int = 1,
+    end_frame: int | None = None,
 ) -> list[str]:
     blender = _blender_executable()
     blend = Path(blend_path).resolve()
@@ -166,6 +170,9 @@ def render_prepared_scene(
         raise FileNotFoundError(f"Prepared Blender scene is missing: {blend}")
     if frame_count < 1:
         raise ValueError("frame_count must be positive.")
+    end_frame = frame_count if end_frame is None else end_frame
+    if not 1 <= start_frame <= end_frame <= frame_count:
+        raise ValueError("Frame range must satisfy 1 <= start <= end <= frame_count.")
     prefix = Path(output_prefix).resolve()
     prefix.parent.mkdir(parents=True, exist_ok=True)
     worker = Path(__file__).with_name("blender_render_worker.py")
@@ -173,17 +180,19 @@ def render_prepared_scene(
     environment = _blender_environment()
     last_error = None
 
-    for resolution in (100, 65):
-        expected = [Path(f"{prefix}{frame:04d}.jpg") for frame in range(1, frame_count + 1)]
-        for frame_path in expected:
-            if frame_path.exists():
-                frame_path.unlink()
+    expected = [
+        Path(f"{prefix}{frame:04d}.jpg")
+        for frame in range(start_frame, end_frame + 1)
+    ]
+    for attempt in range(2):
+        if all(path.is_file() and path.stat().st_size > 0 for path in expected):
+            return [str(path) for path in expected]
         command = [
             blender,
             "--background",
             str(blend),
             "--threads",
-            "1",
+            "0",
             "--python-exit-code",
             "1",
             "--python",
@@ -192,11 +201,11 @@ def render_prepared_scene(
             "--output",
             str(prefix),
             "--start",
-            "1",
+            str(start_frame),
             "--end",
-            str(frame_count),
+            str(end_frame),
             "--resolution",
-            str(resolution),
+            "100",
         ]
         try:
             result = subprocess.run(
@@ -209,13 +218,19 @@ def render_prepared_scene(
             )
         except subprocess.TimeoutExpired as error:
             last_error = (
-                f"Cycles render exceeded {render_timeout} seconds at {resolution}% "
-                f"resolution: {_process_detail(error)}"
+                f"Cycles frames {start_frame}-{end_frame} exceeded "
+                f"{render_timeout} seconds: {_process_detail(error)}"
             )
         else:
             if result.returncode == 0:
-                missing = [path.name for path in expected if not path.is_file()]
+                missing = [
+                    path.name for path in expected
+                    if not path.is_file() or path.stat().st_size == 0
+                ]
                 if not missing:
+                    for line in result.stdout.splitlines():
+                        if line.startswith("[Frame]"):
+                            print(line)
                     return [str(path) for path in expected]
                 last_error = (
                     "Blender completed without expected frames: "
@@ -225,10 +240,10 @@ def render_prepared_scene(
                 last_error = (
                     result.stderr or result.stdout or "No Blender output"
                 )[-3000:]
-        if resolution != 65:
+        if attempt == 0:
             print(
-                f"[Blender] Scene render failed at {resolution}% resolution; "
-                "retrying with reduced resolution."
+                f"[Blender] Frame chunk attempt failed: {last_error}\n"
+                "[Blender] Retrying only unfinished frames at the same resolution."
             )
     raise RuntimeError(f"Blender Cycles scene render failed: {last_error}")
 

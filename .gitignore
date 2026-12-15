@@ -10,3 +10,6 @@ __pycache__/
 *.srt
 *.vtt
 *.glb
+assets/cache/
+render_package/
+frames/

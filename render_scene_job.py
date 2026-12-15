@@ -10,10 +10,17 @@ def main():
     parser.add_argument("--package-dir", type=Path, required=True)
     parser.add_argument("--scene-index", type=int, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("frames"))
+    parser.add_argument("--start-frame", type=int, default=1)
+    parser.add_argument("--end-frame", type=int)
     args = parser.parse_args()
 
     manifest_path = args.package_dir / "render_package.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if args.scene_index == 0 and all(
+        scene.get("math_formula") for scene in manifest["scenes"]
+    ):
+        print("[Render farm] Formula-only package; no Blender frames needed.")
+        return
     scene = next(
         (
             item
@@ -37,6 +44,8 @@ def main():
         str(blend_path),
         str(prefix),
         frame_count=int(manifest["scene_duration"] * manifest["fps"]),
+        start_frame=args.start_frame,
+        end_frame=args.end_frame,
     )
 
 

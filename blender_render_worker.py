@@ -1,12 +1,14 @@
 import argparse
 import os
 import sys
+import time
+from pathlib import Path
 
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from blender_engine import configure_cycles_cpu, select_render_engine
+from blender_engine import activate_cycles_cpu
 
 
 def main():
@@ -18,21 +20,35 @@ def main():
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
 
     scene = bpy.context.scene
-    available = {
-        item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items
-    }
     requested = os.environ.get("BLENDER_RENDER_ENGINE", "CYCLES").strip().upper()
-    selected = select_render_engine(available, requested)
-    scene.render.engine = selected
-    configure_cycles_cpu(scene)
+    activate_cycles_cpu(scene, requested)
     scene.render.image_settings.file_format = "JPEG"
     scene.render.image_settings.quality = 90
     scene.render.resolution_percentage = max(40, min(100, args.resolution))
-    scene.render.frame_start = args.start
-    scene.render.frame_end = args.end
+    scene.frame_start = args.start
+    scene.frame_end = args.end
     scene.render.filepath = args.output
     scene.render.use_file_extension = True
-    bpy.ops.render.render(animation=True)
+    if not 1 <= args.start <= args.end:
+        raise ValueError("Invalid render frame range.")
+    for frame in range(args.start, args.end + 1):
+        output = Path(f"{args.output}{frame:04d}.jpg")
+        if output.is_file() and output.stat().st_size > 0:
+            print(f"[Blender] Keeping completed frame {frame}.")
+            continue
+        scene.frame_set(frame)
+        temporary = output.with_name(f"{output.stem}.part.jpg")
+        scene.render.filepath = str(temporary)
+        started = time.monotonic()
+        try:
+            bpy.ops.render.render(write_still=True)
+            if not temporary.is_file() or temporary.stat().st_size == 0:
+                raise RuntimeError(f"Blender did not write frame {frame}.")
+            os.replace(temporary, output)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        print(f"[Frame] {frame}: {time.monotonic() - started:.2f}s", flush=True)
 
 
 if __name__ == "__main__":

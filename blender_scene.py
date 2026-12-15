@@ -10,7 +10,7 @@ from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from blender_engine import configure_cycles_cpu, select_render_engine
+from blender_engine import activate_cycles_cpu
 
 
 PALETTE = {
@@ -40,6 +40,7 @@ def material(name, color, roughness=0.84, metallic=0.0, textured=False):
     links = mat.node_tree.links
     nodes.clear()
     shader = nodes.new("ShaderNodeBsdfPrincipled")
+    shader.inputs["Base Color"].default_value = color
     shader.inputs["Roughness"].default_value = roughness
     shader.inputs["Metallic"].default_value = metallic
     if "Specular IOR Level" in shader.inputs:
@@ -215,13 +216,7 @@ def add_area_light(name, location, target, color, energy, size, use_shadow=True)
 
 def configure_render_engine(scene):
     requested = os.environ.get("BLENDER_RENDER_ENGINE", "CYCLES").strip().upper()
-    available = {
-        item.identifier
-        for item in scene.render.bl_rna.properties["engine"].enum_items
-    }
-    selected = select_render_engine(available, requested)
-    scene.render.engine = selected
-    configure_cycles_cpu(scene)
+    activate_cycles_cpu(scene, requested)
     return "Cycles CPU"
 
 
@@ -486,21 +481,47 @@ def build_subject(kind, mats, end_frame, shot=0):
     return primary
 
 
+def storyboard_assets(scene_data):
+    text = f"{scene_data.get('image_prompt', '')} {scene_data.get('motion_prompt', '')}".lower()
+    environment = scene_data.get("environment")
+    if environment not in ("Studio", "Space", "History", "Lab"):
+        kind, _ = focus_for_prompt(text)
+        environment = {
+            "gravity": "Space", "history": "History", "prehistory": "History",
+            "atomic": "Lab", "neural": "Lab", "mathematics": "Lab",
+        }.get(kind, "Studio")
+    action = scene_data.get("character_action")
+    if action not in ("Idle", "Talking", "Walking", "Surprised"):
+        if any(word in text for word in ("surpris", "shock", "startl")):
+            action = "Surprised"
+        elif any(word in text for word in ("walk", "step", "travel")):
+            action = "Walking"
+        else:
+            action = "Talking"
+    return environment, action
+
+
 def create_scene(scene_data, output_path, duration, build_only=False):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
-
-    prompt = scene_data.get("image_prompt", "")
-    motion = scene_data.get("motion_prompt", "")
-    _, kind = focus_for_prompt(f"{prompt} {motion}")
-    scene_index = max(1, int(scene_data.get("scene_index", 1)))
-    shot = (scene_index - 1) % 5
-    end_frame = max(36, int(duration * 12))
+    environment, action_name = storyboard_assets(scene_data)
+    library = scene_data.get("asset_library", "")
+    if not os.path.isfile(library):
+        raise RuntimeError("Reusable asset library is missing. Run python prepare_assets.py first.")
+    with bpy.data.libraries.load(library, link=False) as (source, target):
+        target.collections = ["Character", "Lighting", f"Set_{environment}"]
+        target.actions = [action_name]
     scene = bpy.context.scene
+    for collection in target.collections:
+        if collection is None:
+            raise RuntimeError("Reusable library is missing a required collection.")
+        collection.hide_render = False
+        scene.collection.children.link(collection)
+    scene_index = max(1, int(scene_data.get("scene_index", 1)))
+    end_frame = max(36, int(duration * 12))
     render_engine_name = configure_render_engine(scene)
     scene.render.resolution_x = 720
     scene.render.resolution_y = 1280
-    scene.render.resolution_percentage = 100
     scene.render.fps = 12
     scene.frame_start = 1
     scene.frame_end = end_frame
@@ -508,7 +529,6 @@ def create_scene(scene_data, output_path, duration, build_only=False):
     scene.render.image_settings.file_format = "JPEG"
     scene.render.image_settings.quality = 90
     scene.render.filepath = output_path
-    scene.render.film_transparent = False
     scene.render.resolution_percentage = 100
     view_transforms = {
         item.identifier
@@ -519,89 +539,38 @@ def create_scene(scene_data, output_path, duration, build_only=False):
     if hasattr(scene.render, "use_motion_blur"):
         scene.render.use_motion_blur = False
 
-    world = scene.world
-    world.use_nodes = True
-    world_nodes = world.node_tree.nodes
-    world_nodes.clear()
-    world_links = world.node_tree.links
-    camera_background = world_nodes.new("ShaderNodeBackground")
-    camera_background.inputs["Color"].default_value = (0.006, 0.009, 0.028, 1)
-    camera_background.inputs["Strength"].default_value = 0.35
-    if scene_data.get("hdri_path"):
-        environment = world_nodes.new("ShaderNodeTexEnvironment")
-        environment.image = bpy.data.images.load(scene_data["hdri_path"], check_existing=True)
-        environment.image.pack()
-        environment_background = world_nodes.new("ShaderNodeBackground")
-        environment_background.inputs["Strength"].default_value = 0.45
-        world_links.new(environment.outputs["Color"], environment_background.inputs["Color"])
-        light_path = world_nodes.new("ShaderNodeLightPath")
-        mix_backgrounds = world_nodes.new("ShaderNodeMixShader")
-        world_links.new(light_path.outputs["Is Camera Ray"], mix_backgrounds.inputs[0])
-        world_links.new(environment_background.outputs["Background"], mix_backgrounds.inputs[1])
-        world_links.new(camera_background.outputs["Background"], mix_backgrounds.inputs[2])
-        world_surface = mix_backgrounds.outputs["Shader"]
-    else:
-        world_surface = camera_background.outputs["Background"]
-    world_output = world_nodes.new("ShaderNodeOutputWorld")
-    world_links.new(world_surface, world_output.inputs["Surface"])
-    world.color = (0.018, 0.025, 0.075)
-
-    mats = [material(name, color, textured=True) for name, color in PALETTE.items()]
-    primary = build_subject(kind, mats, end_frame, shot)
-    add_area_light("Warm cinematic key", (-7, -10, 8), (0, 0, 0), (1.0, 0.78, 0.57), 1500, 7)
-    add_area_light(
-        "Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8,
-        use_shadow=False,
-    )
-    add_area_light(
-        "Colored rim light", (0, 5, 7), (0, 0, 0), (0.55, 0.38, 1.0), 1900, 5,
-        use_shadow=False,
-    )
-
-    random.seed(2026 + scene_index * 97)
-    stars = []
-    for index in range(42):
-        x = random.uniform(-8, 8)
-        z = random.uniform(-11, 11)
-        y = random.uniform(3.5, 7)
-        star = add_sphere(
-            f"Background star {index}",
-            (x, y, z),
-            (0.035, 0.035, 0.035),
-            mats[4] if index % 4 else mats[2],
-            1,
-        )
-        stars.append(star)
-    bpy.ops.object.select_all(action="DESELECT")
-    for star in stars:
-        star.select_set(True)
-    bpy.context.view_layer.objects.active = stars[0]
-    bpy.ops.object.join()
-
-    camera_x = 0.45 * math.sin(scene_index * 0.9)
-    camera_z = 3.2 + 0.35 * math.cos(scene_index * 0.75)
-    bpy.ops.object.camera_add(location=(camera_x, -19, camera_z))
-    camera = bpy.context.object
-    camera.name = "Animated portrait camera"
-    target = Vector((0.2 * math.sin(scene_index), 0, -0.4))
-    direction = target - camera.location
-    camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    camera.data.lens = 47 + (shot % 3) * 2
-    camera.data.dof.use_dof = True
-    camera.data.dof.focus_object = primary
-    camera.data.dof.aperture_fstop = 5.6
+    scene.world.use_nodes = True
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.18
+    rig = bpy.data.objects["CharacterRig"]
+    rig.animation_data_clear()
+    rig.animation_data_create()
+    action = next((item for item in target.actions if item is not None), None)
+    if action is None:
+        raise RuntimeError(f"Reusable library is missing action {action_name}.")
+    track = rig.animation_data.nla_tracks.new()
+    strip = track.strips.new(action_name, 1, action)
+    strip.scale = 0.5
+    strip.repeat = max(1, end_frame / max(1, strip.frame_end - strip.frame_start) + 1)
+    strip.frame_end = end_frame
+    mouth = bpy.data.objects["CharacterMouth"].data.shape_keys.key_blocks
+    amplitudes = scene_data.get("mouth_amplitudes", [])
+    for frame in range(1, end_frame + 1):
+        value = float(amplitudes[frame - 1]) if frame <= len(amplitudes) else 0.0
+        value = max(0.0, min(1.0, value))
+        mouth["Open_Mid"].value = min(1, value * 2) * (1 - max(0, value * 2 - 1))
+        mouth["Open_Wide"].value = max(0, value * 2 - 1)
+        mouth["Open_Mid"].keyframe_insert("value", frame=frame)
+        mouth["Open_Wide"].keyframe_insert("value", frame=frame)
+    camera = bpy.data.objects[f"PortraitCamera{(scene_index - 1) % 3}"]
     scene.camera = camera
-    animate_location(
-        camera,
-        end_frame,
-        (camera_x, -19, camera_z),
-        (
-            camera_x + 0.45 * math.cos(scene_index * 0.9),
-            -17.8 - (shot % 2) * 0.35,
-            camera_z + 0.18,
-        ),
-    )
-
+    for frame, push_in in ((1, 0), (end_frame, 0.3)):
+        camera.location.y += push_in
+        camera.rotation_euler = (
+            Vector((0, 0, 1.5)) - camera.location
+        ).to_track_quat("-Z", "Y").to_euler()
+        camera.keyframe_insert("location", frame=frame)
+        camera.keyframe_insert("rotation_euler", frame=frame)
+    bpy.ops.file.pack_all()
     scene.render.use_file_extension = True
     scene.frame_set(1)
     if build_only:

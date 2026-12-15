@@ -1,12 +1,13 @@
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from blender_engine import configure_cycles_cpu, select_render_engine
+from blender_engine import activate_cycles_cpu, configure_cycles_cpu, select_render_engine
 
 
 def load_blender_script(script_name):
@@ -41,11 +42,73 @@ def load_blender_scene():
 
 
 class BlenderSceneFocusTests(unittest.TestCase):
+    def test_worker_uses_scene_frame_bounds_and_skips_completed_frames(self):
+        class RenderSettings:
+            __slots__ = (
+                "engine", "use_persistent_data", "image_settings",
+                "resolution_percentage", "filepath", "use_file_extension",
+            )
+
+        worker = load_blender_script("blender_render_worker.py")
+        settings = RenderSettings()
+        settings.image_settings = SimpleNamespace()
+        rendered = []
+        scene = SimpleNamespace(
+            render=settings, cycles=SimpleNamespace(),
+            frame_set=rendered.append,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = str(Path(directory) / "frame_")
+            Path(f"{prefix}0013.jpg").write_bytes(b"completed frame")
+
+            def render(write_still):
+                self.assertTrue(write_still)
+                Path(settings.filepath).write_bytes(b"new frame")
+
+            worker.bpy.context = SimpleNamespace(scene=scene)
+            worker.bpy.ops = SimpleNamespace(render=SimpleNamespace(render=render))
+            with patch.object(sys, "argv", [
+                "blender", "--", "--output", prefix, "--start", "13", "--end", "14",
+            ]):
+                worker.main()
+            self.assertEqual(rendered, [14])
+            self.assertEqual(scene.frame_start, 13)
+            self.assertEqual(scene.frame_end, 14)
+            self.assertEqual(Path(f"{prefix}0013.jpg").read_bytes(), b"completed frame")
+
+    def test_storyboard_selects_available_library_assets(self):
+        scene = load_blender_scene()
+        self.assertEqual(scene.storyboard_assets({
+            "environment": "History", "character_action": "Walking",
+        }), ("History", "Walking"))
+        self.assertEqual(scene.storyboard_assets({
+            "image_prompt": "A shocked explorer orbits a planet",
+        }), ("Space", "Surprised"))
+
     def test_blender_entry_scripts_import_adjacent_modules_without_repo_path(self):
         for script_name in ("blender_scene.py", "blender_render_worker.py"):
             with self.subTest(script=script_name):
                 module = load_blender_script(script_name)
-                self.assertEqual(module.configure_cycles_cpu.__module__, "blender_engine")
+                self.assertEqual(module.activate_cycles_cpu.__module__, "blender_engine")
+
+    def test_registered_cycles_is_selected_without_static_rna_enum(self):
+        scene = SimpleNamespace(render=SimpleNamespace(), cycles=SimpleNamespace())
+        activate_cycles_cpu(scene)
+        self.assertEqual(scene.render.engine, "CYCLES")
+        self.assertEqual(scene.cycles.device, "CPU")
+
+    def test_unavailable_cycles_is_reported_from_actual_engine_assignment(self):
+        class RenderWithoutCycles:
+            @property
+            def engine(self):
+                return "BLENDER_WORKBENCH"
+
+            @engine.setter
+            def engine(self, value):
+                raise TypeError("enum CYCLES not found")
+
+        with self.assertRaisesRegex(RuntimeError, "does not provide the Cycles"):
+            activate_cycles_cpu(SimpleNamespace(render=RenderWithoutCycles()))
 
     def test_prompt_focus_labels_match_subject_renderer_names(self):
         scene = load_blender_scene()

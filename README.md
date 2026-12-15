@@ -2,9 +2,17 @@
 
 The GitHub Actions workflow is **manual-only**; the schedule has been removed. Start it any time from **Actions → Manual YouTube Shorts Pipeline → Run workflow** and optionally provide a custom topic.
 
-The pipeline uses Claude to select or develop a topic, write the Hindi narration and storyboard, and produce YouTube metadata. It synthesizes narration with Edge TTS, renders formula scenes with Manim + LaTeX, and prepares Blender scenes for parallel rendering. Blender scene frames are split across a GitHub Actions matrix of up to 10 workers, then FFmpeg and MoviePy assemble the portrait video, burn in Hindi captions, and upload publicly to YouTube.
+The pipeline uses Claude to select or develop a topic, write the Hindi narration and storyboard, and produce YouTube metadata. It synthesizes narration with Edge TTS, renders formula scenes with Manim + LaTeX, and saves each animated Blender scene once. A GitHub Actions matrix renders **12-frame chunks with up to 20 concurrent workers**, then FFmpeg and MoviePy assemble the portrait video, burn in Hindi captions, and upload publicly to YouTube. Available concurrency depends on your GitHub plan and other running jobs; 20 is a maximum, not a reservation.
 
-Blender uses **Cycles CPU only**; Eevee and Workbench are not selected or used. Rendering is configured for 16 samples, adaptive sampling, OpenImageDenoise when available, persistent data, and reduced bounce limits. Frames render at 720x1280 and 12 fps, then encode to 24 fps. Each scene is retried once at reduced resolution if its full-resolution render fails. The project still uses a limited procedural scene library rather than authored character rigs or a reusable external asset library, so story-specific character animation and professional claymation quality are not guaranteed. The matrix reduces total wall-clock time but cannot guarantee that Blender, GitHub-hosted runners, third-party APIs, or YouTube will never fail.
+Blender uses **Cycles CPU only**; Eevee and Workbench are not selected or used. Rendering uses the official Blender 4.5.0 build, 16 samples, adaptive sampling, OpenImageDenoise, persistent data, and reduced bounce limits. Frames render at 720x1280 and 12 fps, then encode to 24 fps. A chunk has a 600-second attempt budget and one retry. Completed, nonempty frames are preserved and skipped on retry; frames are never retried at a different resolution. Assembly rejects missing frames before encoding. Narration determines scene length, and clips are retimed rather than looped to preserve lip-sync.
+
+## Reusable character and set library
+
+Before any Claude calls, `prepare_assets.py` downloads the authored **Mannequiny 0.4.0 rig** from GDQuest's GitHub release, verifies its pinned SHA-256, and builds `assets/cache/cartoon_library.blend` once. The workflow caches this library and verifies it on reuse. `assets/LICENSE.txt` records the CC BY 4.0 source and generated YouTube descriptions include the required attribution.
+
+The reusable library contains a clay-shaded character with the source Idle/Walking animations, derived baked Talking/Surprised gesture actions, three portrait cameras, and Studio/Space/History/Lab set collections. Mouth shape keys (`Closed`, `Open_Mid`, `Open_Wide`) are driven by the per-frame amplitude of mono PCM narration, mapped to the final crossfaded timeline. This is amplitude-based lip-sync, not phoneme recognition. Scene preparation appends the chosen assets and packs resources; it does not remodel the character on every run. Model output selects only these available sets and actions; it is not executed as Python.
+
+This is a constrained animated presenter library, not arbitrary story-specific characters, a physics simulator, or a guarantee of professional anime/claymation quality. The render farm reduces per-job work but cannot guarantee that Blender, GitHub-hosted runners, third-party APIs, or YouTube will never fail.
 
 ## Required GitHub Actions secrets
 
@@ -21,7 +29,12 @@ No NVIDIA, Kimi, FLUX, Wan, fal.ai, or ComfyUI secret is used by this pipeline. 
 
 ## Running the workflow
 
-Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a run. Videos are uploaded publicly. The workflow remains enabled for manual dispatch, but no scheduled executions are configured.
+Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a run. Normal runs upload publicly. No scheduled executions are configured.
+
+- **frames_per_chunk**: defaults to 12 (one second at 12 fps); choose fewer frames on slower runners. Values 1-60 are supported, subject to GitHub's 256-job matrix limit. Jobs beyond the concurrency limit queue normally.
+- **smoke_test**: enable this to render a deterministic 36-frame, three-second sample with pulsed test audio, then assemble it into an artifact. This mode makes **no Claude or Edge TTS calls and never uploads to YouTube**. It exercises the same assets, frame worker, denoiser, frame validation, encoding and assembly path.
+
+Frame packages, chunks and the final video have one-day artifact retention. Matrix rendering reduces elapsed time, not total CPU usage; check your plan's Actions minutes, storage and concurrent-job limits before a full run.
 
 ## Local rendering
 
@@ -31,7 +44,18 @@ Install Blender, FFmpeg with its libass subtitle filter, Noto Sans Devanagari fo
 python engine.py --prompt "A surprising scientific fact"
 ```
 
-Formula scenes use a fixed Manim template and `MathTex`; model-provided LaTeX commands are allow-listed, and model-generated Python is never executed. If Blender is not on `PATH`, set `BLENDER_EXECUTABLE` to its executable path.
+First run `python prepare_assets.py` to prepare and verify the character library. If Blender is not on `PATH`, set `BLENDER_EXECUTABLE` to its executable path before either command. Formula scenes use a fixed Manim template and `MathTex`; model-provided LaTeX commands are allow-listed, and model-generated Python is never executed.
+
+To reproduce the render farm locally without API keys:
+
+```shell
+python engine.py --render-smoke-test --prepare-render-package render_package
+python render_plan.py --package-dir render_package
+python render_scene_job.py --package-dir render_package --scene-index 1 --start-frame 1 --end-frame 12 --output-dir frames
+python render_scene_job.py --package-dir render_package --scene-index 1 --start-frame 13 --end-frame 24 --output-dir frames
+python render_scene_job.py --package-dir render_package --scene-index 1 --start-frame 25 --end-frame 36 --output-dir frames
+python assemble_render_package.py --package-dir render_package --frames-dir frames
+```
 
 ## YouTube OAuth setup
 
@@ -41,4 +65,4 @@ Enable **YouTube Data API v3** in Google Cloud, configure the OAuth consent scre
 python get_refresh_token.py
 ```
 
-Save the printed refresh token and matching client credentials as the GitHub secrets above. Scheduled Actions can be delayed or skipped during platform incidents, and external API/quota failures are outside this repository's control.
+Save the printed refresh token and matching client credentials as the GitHub secrets above. External API/quota failures are outside this repository's control.

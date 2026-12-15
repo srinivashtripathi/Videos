@@ -7,6 +7,17 @@ def select_render_engine(available_engines, requested):
     return "CYCLES"
 
 
+def activate_cycles_cpu(scene, requested="CYCLES"):
+    if requested != "CYCLES":
+        raise ValueError("This pipeline only supports the Blender Cycles engine.")
+    # Add-on engines can be absent from RNA's static enum_items even when registered.
+    try:
+        scene.render.engine = "CYCLES"
+    except TypeError as error:
+        raise RuntimeError("This Blender build does not provide the Cycles engine.") from error
+    configure_cycles_cpu(scene)
+
+
 def configure_cycles_cpu(scene):
     cycles = scene.cycles
     cycles.device = "CPU"

@@ -7,6 +7,14 @@ on:
         description: 'Optional custom topic (blank = Autopilot crawler)'
         required: false
         default: ''
+      frames_per_chunk:
+        description: 'Frames per Blender job (1-60; default 12 = one second)'
+        required: false
+        default: '12'
+      smoke_test:
+        description: 'Render 36 test frames without Claude/TTS or YouTube upload'
+        type: boolean
+        default: false
 
 jobs:
   prepare:
@@ -15,9 +23,15 @@ jobs:
     permissions:
       contents: read
     outputs:
-      scene_indexes: ${{ steps.manifest.outputs.scene_indexes }}
+      render_matrix: ${{ steps.manifest.outputs.render_matrix }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate frame chunk input
+        env:
+          FRAMES_PER_CHUNK: ${{ inputs.frames_per_chunk || '12' }}
+        run: |
+          python -c "import os; n=int(os.environ['FRAMES_PER_CHUNK']); assert 1 <= n <= 60, 'frames_per_chunk must be between 1 and 60'"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -46,6 +60,7 @@ jobs:
             --connect-timeout 20 --max-time 300 \
             https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz \
             -o /tmp/blender.tar.xz
+          echo "1188b95cc12321c770b631939f7c25a096910b6f884a990bf9c0f62d52b38aec  /tmp/blender.tar.xz" | sha256sum --check
           tar -xJf /tmp/blender.tar.xz --strip-components=1 -C ~/blender
 
       - name: Expose and verify Cycles CPU renderer
@@ -53,10 +68,20 @@ jobs:
           echo "$HOME/blender" >> "$GITHUB_PATH"
           echo "BLENDER_EXECUTABLE=$HOME/blender/blender" >> "$GITHUB_ENV"
           "$HOME/blender/blender" --background --factory-startup \
-            --python-expr "import bpy, os, sys; sys.path.insert(0, os.getcwd()); from blender_engine import configure_cycles_cpu; scene = bpy.context.scene; scene.render.engine = 'CYCLES'; configure_cycles_cpu(scene); print('Verified Blender', bpy.app.version_string, 'Cycles CPU')"
+            --python-exit-code 1 \
+            --python-expr "import bpy, os, sys; sys.path.insert(0, os.getcwd()); from blender_engine import activate_cycles_cpu; activate_cycles_cpu(bpy.context.scene); print('Verified Blender', bpy.app.version_string, 'Cycles CPU')"
 
       - name: Install Python packages
         run: pip install -r requirements.txt
+
+      - name: Cache reusable character and set library
+        uses: actions/cache@v4
+        with:
+          path: assets/cache
+          key: cartoon-assets-v1-${{ hashFiles('prepare_assets.py', 'build_asset_library.py', 'blender_scene.py') }}
+
+      - name: Prepare and verify packed animated asset library
+        run: python prepare_assets.py
 
       - name: Generate the story and prepare Blender scenes
         env:
@@ -64,18 +89,23 @@ jobs:
           CLAUDE_MODEL: claude-sonnet-5-5
           BLENDER_RENDER_ENGINE: CYCLES
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
+          SMOKE_TEST: ${{ inputs.smoke_test }}
         run: |
           mkdir -p render_package
-          if [ -n "$CUSTOM_PROMPT" ]; then
+          if [ "$SMOKE_TEST" = "true" ]; then
+            python engine.py --render-smoke-test --prepare-render-package render_package
+          elif [ -n "$CUSTOM_PROMPT" ]; then
             python engine.py --prompt "$CUSTOM_PROMPT" --prepare-render-package render_package
           else
             python engine.py --prepare-render-package render_package
           fi
 
-      - name: Export scene matrix
+      - name: Export bounded frame-range matrix
         id: manifest
+        env:
+          FRAMES_PER_CHUNK: ${{ inputs.frames_per_chunk || '12' }}
         run: |
-          python -c 'import json; manifest=json.load(open("render_package/render_package.json", encoding="utf-8")); print("scene_indexes="+json.dumps([scene["scene_index"] for scene in manifest["scenes"]]))' >> "$GITHUB_OUTPUT"
+          python render_plan.py --frames-per-chunk "$FRAMES_PER_CHUNK" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -91,9 +121,8 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 10
-      matrix:
-        scene: ${{ fromJSON(needs.prepare.outputs.scene_indexes) }}
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.prepare.outputs.render_matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -119,6 +148,7 @@ jobs:
             --connect-timeout 20 --max-time 300 \
             https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz \
             -o /tmp/blender.tar.xz
+          echo "1188b95cc12321c770b631939f7c25a096910b6f884a990bf9c0f62d52b38aec  /tmp/blender.tar.xz" | sha256sum --check
           tar -xJf /tmp/blender.tar.xz --strip-components=1 -C ~/blender
 
       - name: Expose and verify Cycles CPU renderer
@@ -126,28 +156,31 @@ jobs:
           echo "$HOME/blender" >> "$GITHUB_PATH"
           echo "BLENDER_EXECUTABLE=$HOME/blender/blender" >> "$GITHUB_ENV"
           "$HOME/blender/blender" --background --factory-startup \
-            --python-expr "import bpy, os, sys; sys.path.insert(0, os.getcwd()); from blender_engine import configure_cycles_cpu; scene = bpy.context.scene; scene.render.engine = 'CYCLES'; configure_cycles_cpu(scene); print('Verified Blender', bpy.app.version_string, 'Cycles CPU')"
+            --python-exit-code 1 \
+            --python-expr "import bpy, os, sys; sys.path.insert(0, os.getcwd()); from blender_engine import activate_cycles_cpu; activate_cycles_cpu(bpy.context.scene); print('Verified Blender', bpy.app.version_string, 'Cycles CPU')"
 
       - uses: actions/download-artifact@v4
         with:
           name: render-package
           path: render_package
 
-      - name: Render assigned scene frames
+      - name: Render assigned frame chunk
         env:
           BLENDER_RENDER_ENGINE: CYCLES
-          BLENDER_RENDER_TIMEOUT_SECONDS: "480"
+          BLENDER_RENDER_TIMEOUT_SECONDS: "600"
         run: |
           python render_scene_job.py \
             --package-dir render_package \
-            --scene-index "${{ matrix.scene }}" \
+            --scene-index "${{ matrix.scene_index }}" \
+            --start-frame "${{ matrix.start_frame }}" \
+            --end-frame "${{ matrix.end_frame }}" \
             --output-dir frames
 
       - uses: actions/upload-artifact@v4
         with:
-          name: scene-frames-${{ matrix.scene }}
-          path: frames/scene_${{ matrix.scene }}_frame_*.jpg
-          if-no-files-found: ignore
+          name: scene-frames-${{ matrix.scene_index }}-${{ matrix.start_frame }}-${{ matrix.end_frame }}
+          path: frames/scene_${{ matrix.scene_index }}_frame_*.jpg
+          if-no-files-found: ${{ matrix.scene_index == 0 && 'ignore' || 'error' }}
           retention-days: 1
 
   stitch-and-publish:
@@ -186,6 +219,7 @@ jobs:
         run: python assemble_render_package.py --package-dir render_package --frames-dir frames
 
       - name: Upload video to YouTube (public)
+        if: ${{ !inputs.smoke_test }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -198,3 +232,4 @@ jobs:
           name: story-tellers-short
           path: final_hindi_short.mp4
           if-no-files-found: ignore
+          retention-days: 1

@@ -81,7 +81,7 @@ class BlenderRendererTests(unittest.TestCase):
             )
             self.assertEqual(list(Path(directory).iterdir()), [output_path])
 
-    def test_prepared_scene_retries_at_reduced_resolution(self):
+    def test_prepared_scene_retries_without_changing_frame_dimensions(self):
         with tempfile.TemporaryDirectory() as directory:
             blend_path = Path(directory) / "scene.blend"
             blend_path.write_bytes(b"prepared scene")
@@ -109,10 +109,59 @@ class BlenderRendererTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(
                 [calls[i][0][calls[i][0].index("--resolution") + 1] for i in range(2)],
-                ["100", "65"],
+                ["100", "100"],
             )
             self.assertEqual([Path(frame).name for frame in frames], ["frame_0001.jpg", "frame_0002.jpg"])
             self.assertTrue(all(call[1]["timeout"] == 480 for call in calls))
+
+    def test_frame_chunk_preserves_completed_frames_and_retries_partial_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blend_path = Path(directory) / "scene.blend"
+            blend_path.write_bytes(b"prepared scene")
+            prefix = str(Path(directory) / "frame_")
+            Path(f"{prefix}0013.jpg").write_bytes(b"existing frame")
+            calls = []
+
+            def fake_run(command, **kwargs):
+                calls.append(command)
+                self.assertEqual(command[command.index("--start") + 1], "13")
+                self.assertEqual(command[command.index("--end") + 1], "15")
+                self.assertEqual(command[command.index("--threads") + 1], "0")
+                Path(f"{prefix}0014.jpg").write_bytes(b"partial frame")
+                if len(calls) == 1:
+                    raise subprocess.TimeoutExpired(command, timeout=600)
+                self.assertEqual(Path(f"{prefix}0013.jpg").read_bytes(), b"existing frame")
+                self.assertEqual(Path(f"{prefix}0014.jpg").read_bytes(), b"partial frame")
+                Path(f"{prefix}0015.jpg").write_bytes(b"last frame")
+                return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+            with (
+                patch("blender_renderer._blender_executable", return_value="blender"),
+                patch("blender_renderer.subprocess.run", side_effect=fake_run),
+            ):
+                frames = render_prepared_scene(
+                    str(blend_path), prefix, 60, start_frame=13, end_frame=15
+                )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual([Path(frame).name for frame in frames], [
+                "frame_0013.jpg", "frame_0014.jpg", "frame_0015.jpg",
+            ])
+            self.assertFalse(Path(f"{prefix}0012.jpg").exists())
+
+    def test_invalid_frame_range_does_not_launch_blender(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blend_path = Path(directory) / "scene.blend"
+            blend_path.write_bytes(b"scene")
+            with (
+                patch("blender_renderer._blender_executable", return_value="blender"),
+                patch("blender_renderer.subprocess.run") as run,
+            ):
+                with self.assertRaisesRegex(ValueError, "Frame range"):
+                    render_prepared_scene(
+                        str(blend_path), str(Path(directory) / "frame_"), 60,
+                        start_frame=40, end_frame=61,
+                    )
+            run.assert_not_called()
 
     def test_prepared_scene_fails_when_blender_omits_expected_frames(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,0 +1,12 @@
+Character source: Mannequiny 0.4.0
+Author credit: GDQuest and contributors (https://www.gdquest.com/)
+Original character artist: Luciano Munoz
+Source: https://github.com/gdquest-demos/godot-3d-mannequin/releases/tag/v0.4.0
+Asset license: Creative Commons Attribution 4.0 International
+License: https://creativecommons.org/licenses/by/4.0/
+Full legal text: https://creativecommons.org/licenses/by/4.0/legalcode
+
+The downloaded authored rig is adapted with matte clay materials, mouth shape
+keys, derived gesture actions, and reusable sets. Generated video descriptions
+include attribution. The source and derived Blender library are cached at
+runtime; neither is an unlicensed stock asset.
