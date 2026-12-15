@@ -13,3 +13,5 @@ __pycache__/
 assets/cache/
 render_package/
 frames/
+moral_package/
+moral_clips/
