@@ -781,7 +781,7 @@ class MoralStoryTests(unittest.TestCase):
             patch.object(moral_story, "synthesize", side_effect=short_synthesis),
         ):
             directory = Path(temporary)
-            with self.assertRaisesRegex(ValueError, "Combined narration"):
+            with self.assertRaisesRegex(ValueError, "safety range"):
                 asyncio.run(moral_story.prepare(directory))
             self.assertFalse((directory / "package.json").exists())
             self.assertTrue((directory / "story.json").exists())
@@ -815,6 +815,44 @@ class MoralStoryTests(unittest.TestCase):
 
 @unittest.skipUnless(Path(moral_story.FFMPEG).is_file(), "Bundled FFmpeg is required.")
 class AnimeAssemblyTests(unittest.TestCase):
+    def test_tempo_calibration_uses_real_audio_and_is_not_cumulative(self):
+        for source_duration, expected, direction in ((496.58, 475, 1), (409, 425, -1)):
+            with self.subTest(source_duration=source_duration), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                source = directory / "original.wav"
+                subprocess.run(
+                    [moral_story.FFMPEG, "-v", "error", "-f", "lavfi", "-i",
+                     f"sine=frequency=440:duration={source_duration}", "-c:a", "pcm_s16le", str(source)],
+                    check=True, capture_output=True, timeout=30,
+                )
+                original = [{"audio": source.name, "duration": source_duration, "words": [
+                    {"text": "नमस्ते", "start": 10, "end": 11, "speaker": "asha"},
+                ]}]
+                result = moral_story.calibrate_scene_audio(original, directory)
+                tempo = source_duration / expected
+                self.assertAlmostEqual(result[0]["duration"], expected, delta=1)
+                self.assertAlmostEqual(result[0]["words"][0]["start"], 10 / tempo)
+                self.assertAlmostEqual(result[0]["words"][0]["end"], 11 / tempo)
+                self.assertEqual(result[0]["words"][0]["text"], "नमस्ते")
+                self.assertEqual(result[0]["words"][0]["speaker"], "asha")
+                self.assertEqual(original[0]["words"][0]["start"], 10)
+                again = moral_story.calibrate_scene_audio(original, directory)
+                self.assertAlmostEqual(again[0]["duration"], result[0]["duration"], delta=.01)
+                self.assertEqual(again[0]["words"], result[0]["words"])
+                self.assertEqual((tempo > 1) - (tempo < 1), direction)
+                self.assertTrue(source.is_file())
+
+    def test_tempo_calibration_rejects_large_deviation_and_leaves_valid_audio_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            valid = [{"audio": "original.m4a", "duration": 450, "words": []}]
+            with patch("moral_story.subprocess.run") as run:
+                self.assertIs(moral_story.calibrate_scene_audio(valid, path), valid)
+                for duration in (300, 600, math.inf):
+                    with self.assertRaises(ValueError):
+                        moral_story.calibrate_scene_audio([{"duration": duration}], path)
+                run.assert_not_called()
+
     def test_real_encoding_captions_audio_and_duration_gate(self):
         with tempfile.TemporaryDirectory(prefix="anime test ") as temporary:
             directory = Path(temporary)

@@ -2,7 +2,7 @@
 
 The production niche is **original fictional Hindi moral stories**, not science Shorts. Qwen plans the dilemma, clues and ending. Kimi turns that outline into a complete script and storyboard. Each episode has **32 scenes, 2-4 consistent characters and at least three story locations**. Every scene combines Hindi narration with a character's own dialogue; each cast member must speak. The script targets 940-1020 total spoken words, while the actual combined audio must measure **420-480 seconds (7-8 minutes)**.
 
-**Every production episode must have 420-480 seconds of measured speech**. Word counts are only a drafting guide. Both preparation and final assembly enforce duration; an undersized story is rejected before upload, never extended using repeated footage, duplicate dialogue or silent padding. Final encoding can add up to two seconds of frame/audio rounding.
+**Every production episode must have 420-480 seconds of measured speech**. Word counts are only a drafting guide. Both preparation and final assembly enforce duration. Small drift can be corrected with pitch-preserving 0.9-1.1x audio tempo and rescaled captions; larger deviations are rejected, never extended with repeated footage, duplicate dialogue or silent padding. Final encoding can add up to two seconds of frame/audio rounding.
 
 ## What the animation actually is
 
@@ -66,7 +66,7 @@ python moral_story.py --require-both --topic "An honest farmer must choose betwe
 python -m engines.local_cpu_gen
 ```
 
-Set the provider environment variables above first. To check Qwen alone, run `python -c "from text_models import check_qwen; check_qwen()"`. The default output is `moral_package`; choose a fresh directory or explicitly pass `--resume` to reuse/edit a saved story and avoid another generation call. If speech is outside 420-480 seconds, revise `story.json` with substantive story development and resume; unchanged narration/dialogue lines are reused from the cache. No artificial slowing, silence padding or looping is used to meet length.
+Set the provider environment variables above first. To check Qwen alone, run `python -c "from text_models import check_qwen; check_qwen()"`. The default output is `moral_package`; choose a fresh directory or explicitly pass `--resume` to reuse/edit a saved story and avoid another generation call. If measured speech falls outside 420-480 seconds, a bounded pitch-preserving tempo adjustment targets 425 or 475 seconds; if that requires a rate outside 0.9-1.1, revise `story.json` substantively and resume. Unchanged narration/dialogue lines are reused from the cache. No silence padding or looping is used to meet length.
 
 Render each index from 1 through the package's scene count, then assemble:
 

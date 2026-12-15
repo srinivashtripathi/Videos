@@ -621,6 +621,48 @@ async def synthesize(scene, directory, index, cast, semaphore):
     return {"audio": audio_path.name, "duration": duration, "words": words}
 
 
+def calibrate_scene_audio(results, directory):
+    total = sum(result["duration"] for result in results)
+    if not math.isfinite(total) or total <= 0:
+        raise ValueError("Narration duration must be finite and positive.")
+    if MIN_DURATION <= total <= MAX_DURATION:
+        return results
+    target = 425 if total < MIN_DURATION else 475
+    tempo = total / target
+    if not 0.9 <= tempo <= 1.1:
+        raise ValueError(
+            f"Narration is {total:.2f}s; required tempo {tempo:.3f} exceeds the 0.9-1.1 safety range. "
+            "Revise the story instead of padding, looping or dropping words."
+        )
+    calibrated = []
+    for index, result in enumerate(results, 1):
+        source = directory / result["audio"]
+        target_path = directory / f"calibrated_{index:03d}.m4a"
+        temporary = directory / f"calibrated_{index:03d}.partial.m4a"
+        try:
+            subprocess.run(
+                [FFMPEG, "-y", "-v", "error", "-i", str(source), "-vn",
+                 "-filter:a", f"atempo={tempo:.9f}", "-c:a", "aac", "-b:a", "128k",
+                 "-ar", "48000", "-ac", "2", str(temporary)],
+                check=True, capture_output=True, timeout=120,
+            )
+            duration = float(probe(temporary, decode=True)["format"]["duration"])
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError(f"Calibrated scene {index} has invalid audio duration.")
+            temporary.replace(target_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        calibrated.append({
+            **result, "audio": target_path.name, "duration": duration,
+            "words": [{**word, "start": word["start"] / tempo, "end": word["end"] / tempo}
+                      for word in result["words"]],
+        })
+    validate_duration(sum(scene["duration"] for scene in calibrated))
+    print(f"[Voice] Applied tempo {tempo:.4f}: {total:.2f}s -> "
+          f"{sum(scene['duration'] for scene in calibrated):.2f}s.", flush=True)
+    return calibrated
+
+
 async def prepare(directory, topic="", preview=False, resume=False, *, require_both=False):
     directory.mkdir(parents=True, exist_ok=True)
     story_path = directory / "story.json"
@@ -646,9 +688,9 @@ async def prepare(directory, topic="", preview=False, resume=False, *, require_b
     for result in results:
         if isinstance(result, BaseException):
             raise result
-    total = sum(result["duration"] for result in results)
     if not preview:
-        validate_duration(total)
+        results = calibrate_scene_audio(results, directory)
+    total = sum(result["duration"] for result in results)
     package = {
         "format": "anime-moral-v1", "preview": preview, "duration": total,
         "characters": data["characters"],
