@@ -61,6 +61,9 @@ jobs:
           run = api(f"repos/{repo}/actions/runs/{source}")
           if run["name"] != "Anime Moral Stories" or run["conclusion"] != "success":
               raise ValueError("The source must be a successful Anime Moral Stories run.")
+          source_artifacts = api(f"repos/{repo}/actions/runs/{source}/artifacts?per_page=100")
+          if any(item["name"] == "youtube-upload-receipt" for item in source_artifacts["artifacts"]):
+              raise RuntimeError("The source run recorded an upload. Inspect its receipt instead of uploading again.")
           receipts = api(
               f"repos/{repo}/actions/artifacts?name=youtube-publication-{source}&per_page=100"
           )
