@@ -18,13 +18,14 @@ Supported settings are village, market, forest, home, river and field, with day/
 
 - **custom_prompt**: optional moral-story premise; blank lets Claude invent a dilemma. The old trend/science crawler is not used.
 - **preview**: makes a short narrated, deterministic example with no Claude call and **no YouTube upload**. This still calls Edge TTS. The duration minimum intentionally does not apply to previews.
+- **publish**: enabled by default for full episodes. Turn it off to test a complete long-form episode as a downloadable artifact without uploading. This does not bypass the production duration checks or Claude/TTS calls. Scheduled full episodes continue to publish.
 - **recovery_run_id**: optionally reuse a previous run's `moral-package`, including its saved story and matching narration. Match the original preview setting. For production recovery, check the prior upload and enable **confirm_not_uploaded**. Never recover a video that already uploaded successfully.
 
 The existing twice-daily schedule is retained: **08:00 and 20:00 UTC**, or **13:30 and 01:30 IST**, cron `0 8,20 * * *`. GitHub may delay starts. Production runs upload **publicly**, as previously configured; preview runs never upload. Workflow concurrency prevents scheduled/manual runs from interrupting each other.
 
 Preparation checks YouTube OAuth before spending Claude credits. Claude gets at most two story attempts, with one SDK retry for transient requests. Narration is generated at normal speed per scene, with actual word timings, bounded retries and three concurrent TTS requests. Saved narration is reused only when its text, voice and rate fingerprint match. A failed/incomplete story package is retained for recovery; an invalid/too-short package cannot reach publishing.
 
-Eight lightweight scene workers run concurrently (32 scene jobs total). They render directly into compressed H.264 clips without storing thousands of JPEG artifacts. Each scene is limited to ten minutes of rendering. Assembly checks every clip, requires audio and landscape resolution, fully decodes the final file and verifies measured length before publishing. Stories/audio and final episodes have three-day retention; intermediate clips have one-day retention. Rendering/API/network/YouTube failures remain possible; inspect failures rather than blindly rerunning uploads. Monitor your GitHub Actions minutes, storage and Claude spending.
+Up to twenty lightweight scene workers run concurrently (32 scene jobs total), subject to your account's available concurrency. They render directly into compressed H.264 clips without storing thousands of JPEG artifacts. Each scene is limited to ten minutes of rendering. Assembly checks every clip, requires audio and landscape resolution, fully decodes the final file and verifies measured length before publishing. Stories/audio and final episodes have three-day retention; intermediate clips have one-day retention. Rendering/API/network/YouTube failures remain possible; inspect failures rather than blindly rerunning uploads. Monitor your GitHub Actions minutes, storage and Claude spending.
 
 ## Required secrets and channel setup
 

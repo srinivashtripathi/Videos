@@ -12,6 +12,10 @@ on:
         description: 'Short narrated visual preview: no Claude and no YouTube upload'
         type: boolean
         default: false
+      publish:
+        description: 'Upload a full episode publicly (turn off to render an artifact only)'
+        type: boolean
+        default: true
       recovery_run_id:
         description: 'Optional previous run ID: reuse its story/audio instead of calling Claude'
         default: ''
@@ -110,7 +114,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 20
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -172,7 +176,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Publish moral story publicly
-        if: ${{ needs.prepare.outputs.preview != 'true' }}
+        if: ${{ needs.prepare.outputs.preview != 'true' && (github.event_name == 'schedule' || inputs.publish) }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
