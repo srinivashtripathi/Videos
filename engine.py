@@ -13,6 +13,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from io import BytesIO
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import requests
@@ -1963,12 +1964,74 @@ def save_youtube_metadata(enriched: dict, topic: str):
     print(f"[Meta] Saved YouTube metadata -> {META_OUTPUT_FILE} | Title: {meta['youtube_title']}")
 
 
+def build_render_package(data: dict, topic: str, audio_file: str, duration: float, package_path: str):
+    package_dir = os.path.abspath(package_path)
+    os.makedirs(package_dir, exist_ok=True)
+    audio_source = Path(audio_file)
+    audio_name = f"voiceover{audio_source.suffix or '.mp3'}"
+    shutil.copy2(audio_source, os.path.join(package_dir, audio_name))
+    metadata_path = os.path.join(package_dir, META_OUTPUT_FILE)
+    if os.path.abspath(META_OUTPUT_FILE) != metadata_path:
+        shutil.copy2(META_OUTPUT_FILE, metadata_path)
+    subtitle_path = os.path.join(package_dir, "subs_hi.srt")
+    caption_count = prepare_caption_srt(data["script"], duration, subtitle_path=subtitle_path)
+    print(f"[Captions] Prepared {caption_count} word-timed Hindi caption beats.")
+
+    from blender_renderer import prepare_blender_scene
+
+    scenes = data.get("scenes", [])
+    if not scenes:
+        raise RuntimeError("Claude returned no scenes to place in the render package.")
+    packaged_scenes = []
+    for index, original_scene in enumerate(scenes, start=1):
+        if not isinstance(original_scene, dict):
+            raise RuntimeError(f"Claude returned a non-object scene at index {index}.")
+        scene = dict(original_scene)
+        scene["scene_index"] = index
+        packaged_scenes.append(scene)
+        if scene.get("math_formula"):
+            kind, rendered_path = MediaEngine.generate_animated_scene(scene, index)
+            if kind != "video" or not os.path.isfile(rendered_path):
+                raise RuntimeError(f"Manim did not create a video for scene {index}.")
+            shutil.copy2(rendered_path, os.path.join(package_dir, f"scene_{index}.mp4"))
+            continue
+        scene_json = os.path.join(package_dir, f"scene_{index}.json")
+        with open(scene_json, "w", encoding="utf-8") as scene_file:
+            json.dump(scene, scene_file, ensure_ascii=False)
+        prepare_blender_scene(
+            scene,
+            os.path.join(package_dir, f"scene_{index}.blend"),
+            duration=5,
+        )
+
+    manifest = {
+        "topic": topic,
+        "audio_file": audio_name,
+        "subtitle_file": "subs_hi.srt",
+        "duration": float(duration),
+        "scene_duration": 5,
+        "fps": 12,
+        "scenes": packaged_scenes,
+    }
+    manifest_path = os.path.join(package_dir, "render_package.json")
+    with open(manifest_path, "w", encoding="utf-8") as manifest_file:
+        json.dump(manifest, manifest_file, ensure_ascii=False, indent=2)
+    print(f"[Render farm] Prepared {len(packaged_scenes)} scenes in {package_dir}.")
+    return manifest_path
+
+
 async def main():
     parser = argparse.ArgumentParser(
         description="Hindi educational Shorts engine with Claude, Blender, Manim, and LaTeX"
     )
     parser.add_argument("-p", "--prompt", type=str, default=None, help="Manual topic override")
     parser.add_argument("--list-models", action="store_true", help="Print configured generation tools and exit")
+    parser.add_argument(
+        "--prepare-render-package",
+        type=str,
+        default=None,
+        help="Generate the storyboard, audio, captions, and Blender scenes for the render farm",
+    )
     args = parser.parse_args()
 
     sg = APISafeguardManager()
@@ -1977,7 +2040,7 @@ async def main():
         print(json.dumps(
             {
                 "script_generation": f"Claude ({sg.claude_model})",
-                "3d_animation": "Blender EEVEE claymation",
+                "3d_animation": "Blender Workbench claymation",
                 "math_animation": "Manim + LaTeX",
             },
             indent=2,
@@ -2031,6 +2094,15 @@ async def main():
 
     # 4. Save YouTube Metadata for youtube_uploader.py
     save_youtube_metadata(enriched, topic)
+    if args.prepare_render_package:
+        build_render_package(
+            enriched,
+            topic,
+            audio_file,
+            dur,
+            args.prepare_render_package,
+        )
+        return
     caption_count = prepare_caption_srt(enriched["script"], dur)
     print(f"[Captions] Prepared {caption_count} word-timed Hindi caption beats.")
 

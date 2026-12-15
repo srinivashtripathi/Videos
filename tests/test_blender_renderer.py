@@ -1,5 +1,4 @@
 import hashlib
-import json
 import os
 import subprocess
 import tempfile
@@ -8,40 +7,44 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from blender_renderer import _studio_hdri_path, render_blender_scene
+from blender_renderer import (
+    _studio_hdri_path,
+    prepare_blender_scene,
+    render_blender_scene,
+    render_prepared_scene,
+)
+
+
+def available_tool(name):
+    return {"blender": "blender", "ffmpeg": "ffmpeg"}.get(name)
 
 
 class BlenderRendererTests(unittest.TestCase):
-    def test_renderer_encodes_blender_frames_and_moves_video_into_place(self):
-        rendered_scene_data = []
-
-        def fake_blender(command, **kwargs):
-            input_path = Path(command[command.index("--input-json") + 1])
-            rendered_scene_data.append(json.loads(input_path.read_text(encoding="utf-8")))
-            frame_prefix = command[command.index("--output") + 1]
-            for frame_number in range(1, 61):
-                Path(f"{frame_prefix}{frame_number:04d}.png").write_bytes(b"png")
-            return SimpleNamespace(returncode=0, stderr="", stdout="")
-
-        def fake_ffmpeg(command, **kwargs):
-            Path(command[-1]).write_bytes(b"m" * 30000)
-            return SimpleNamespace(returncode=0, stderr="", stdout="")
+    def test_renderer_prepares_scene_renders_jpegs_and_encodes_video(self):
+        rendered_blender_commands = []
 
         def fake_run(command, **kwargs):
-            return fake_blender(command, **kwargs) if command[0] == "blender" else fake_ffmpeg(command, **kwargs)
+            if command[0] == "blender" and "--build-only" in command:
+                prepared_scene = Path(command[command.index("--output") + 1])
+                prepared_scene.write_bytes(b"b" * 2048)
+                rendered_blender_commands.append(command)
+            elif command[0] == "blender":
+                frame_prefix = command[command.index("--output") + 1]
+                frame_count = int(command[command.index("--end") + 1])
+                for frame_number in range(1, frame_count + 1):
+                    Path(f"{frame_prefix}{frame_number:04d}.jpg").write_bytes(b"jpeg")
+                rendered_blender_commands.append(command)
+            else:
+                Path(command[-1]).write_bytes(b"m" * 30000)
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
 
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "scene.mp4"
             with (
-                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
-                patch(
-                    "blender_renderer._studio_hdri_path",
-                    return_value="C:\\assets\\studio_small_03_1k.hdr",
-                ),
-                patch(
-                    "blender_renderer.subprocess.run",
-                    side_effect=fake_run,
-                ) as run,
+                patch("blender_renderer.shutil.which", side_effect=available_tool),
+                patch("blender_renderer._studio_hdri_path", return_value=None),
+                patch("blender_renderer.subprocess.run", side_effect=fake_run) as run,
+                patch.dict(os.environ, {"BLENDER_EXECUTABLE": ""}),
             ):
                 result = render_blender_scene(
                     {
@@ -50,113 +53,126 @@ class BlenderRendererTests(unittest.TestCase):
                         "scene_index": 4,
                     },
                     str(output_path),
-                    duration=5,
+                    duration=3,
                 )
 
             self.assertEqual(result, str(output_path.resolve()))
             self.assertEqual(output_path.read_bytes(), b"m" * 30000)
-            self.assertEqual(run.call_args_list[0].kwargs["timeout"], 600)
-            self.assertEqual(run.call_args_list[1].kwargs["timeout"], 300)
-            self.assertIn("--background", run.call_args_list[0].args[0])
-            self.assertIn("--python-exit-code", run.call_args_list[0].args[0])
-            self.assertIn("libx264", run.call_args_list[1].args[0])
-            self.assertEqual(
-                run.call_args_list[1].args[0][
-                    run.call_args_list[1].args[0].index("-framerate") + 1
+            self.assertEqual(len(rendered_blender_commands), 2)
+            self.assertIn("--build-only", rendered_blender_commands[0])
+            self.assertIn(
+                "blender_render_worker.py",
+                rendered_blender_commands[1][
+                    rendered_blender_commands[1].index("--python") + 1
                 ],
-                "12",
             )
-            self.assertIn("fps=24,scale=720:1280:flags=lanczos", run.call_args_list[1].args[0])
             self.assertEqual(
-                run.call_args_list[1].args[0][
-                    run.call_args_list[1].args[0].index("-frames:v") + 1
-                ],
-                "120",
+                [call.kwargs["timeout"] for call in run.call_args_list],
+                [180, 600, 300],
             )
-            self.assertEqual(rendered_scene_data[0]["scene_index"], 4)
+            encode_command = run.call_args_list[-1].args[0]
+            self.assertIn("libx264", encode_command)
             self.assertEqual(
-                rendered_scene_data[0]["hdri_path"],
-                "C:\\assets\\studio_small_03_1k.hdr",
+                encode_command[encode_command.index("-framerate") + 1], "12"
+            )
+            self.assertIn("fps=24,scale=720:1280:flags=lanczos", encode_command)
+            self.assertEqual(
+                encode_command[encode_command.index("-frames:v") + 1], "72"
             )
             self.assertEqual(list(Path(directory).iterdir()), [output_path])
 
-    def test_renderer_fails_explicitly_when_blender_is_missing(self):
-        with patch("blender_renderer.shutil.which", side_effect=[None]):
-            with self.assertRaisesRegex(RuntimeError, "Blender is required"):
-                render_blender_scene({"image_prompt": "A planet"}, "scene.mp4")
-
-    def test_renderer_fails_explicitly_when_ffmpeg_is_missing(self):
-        with patch("blender_renderer.shutil.which", side_effect=["blender", None]):
-            with self.assertRaisesRegex(RuntimeError, "FFmpeg is required"):
-                render_blender_scene({"image_prompt": "A planet"}, "scene.mp4")
-
-    def test_renderer_reports_blender_errors_and_cleans_temporary_files(self):
+    def test_prepared_scene_retries_at_reduced_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
-            output_path = Path(directory) / "scene.mp4"
+            blend_path = Path(directory) / "scene.blend"
+            blend_path.write_bytes(b"prepared scene")
+            output_prefix = str(Path(directory) / "frame_")
+            calls = []
+
+            def fake_run(command, **kwargs):
+                calls.append((command, kwargs))
+                if len(calls) == 1:
+                    return SimpleNamespace(returncode=1, stderr="Workbench failed", stdout="")
+                prefix = command[command.index("--output") + 1]
+                for frame_number in range(1, 3):
+                    Path(f"{prefix}{frame_number:04d}.jpg").write_bytes(b"jpeg")
+                return SimpleNamespace(returncode=0, stderr="", stdout="")
+
             with (
-                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
+                patch("blender_renderer.shutil.which", side_effect=available_tool),
+                patch("blender_renderer.subprocess.run", side_effect=fake_run),
+                patch.dict(os.environ, {"BLENDER_EXECUTABLE": ""}),
+            ):
+                frames = render_prepared_scene(
+                    str(blend_path), output_prefix, frame_count=2, timeout=480
+                )
+
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(
+                [calls[i][0][calls[i][0].index("--resolution") + 1] for i in range(2)],
+                ["100", "65"],
+            )
+            self.assertEqual([Path(frame).name for frame in frames], ["frame_0001.jpg", "frame_0002.jpg"])
+            self.assertTrue(all(call[1]["timeout"] == 480 for call in calls))
+
+    def test_prepared_scene_fails_when_blender_omits_expected_frames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blend_path = Path(directory) / "scene.blend"
+            blend_path.write_bytes(b"prepared scene")
+            with (
+                patch("blender_renderer.shutil.which", side_effect=available_tool),
+                patch(
+                    "blender_renderer.subprocess.run",
+                    return_value=SimpleNamespace(returncode=0, stderr="", stdout=""),
+                ) as run,
+                patch.dict(os.environ, {"BLENDER_EXECUTABLE": ""}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "without expected frames"):
+                    render_prepared_scene(
+                        str(blend_path), str(Path(directory) / "frame_"), frame_count=2
+                    )
+
+            self.assertEqual(run.call_count, 2)
+
+    def test_scene_preparation_fails_explicitly_and_cleans_temporary_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "scene.blend"
+            with (
+                patch("blender_renderer.shutil.which", side_effect=available_tool),
                 patch("blender_renderer._studio_hdri_path", return_value=None),
                 patch(
                     "blender_renderer.subprocess.run",
                     return_value=SimpleNamespace(
-                        returncode=1,
-                        stderr="render failure",
-                        stdout="",
+                        returncode=1, stderr="scene setup failed", stdout=""
                     ),
                 ),
+                patch.dict(os.environ, {"BLENDER_EXECUTABLE": ""}),
             ):
-                with self.assertRaisesRegex(RuntimeError, "render failure"):
-                    render_blender_scene({"image_prompt": "A planet"}, str(output_path))
+                with self.assertRaisesRegex(RuntimeError, "scene setup failed"):
+                    prepare_blender_scene({"image_prompt": "A planet"}, str(output_path))
 
-            self.assertFalse(output_path.with_name("scene.scene.json").exists())
-            self.assertFalse(output_path.with_name("scene.part.mp4").exists())
+            self.assertFalse(output_path.exists())
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_renderer_reports_eevee_timeout_without_retrying_cycles(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output_path = Path(directory) / "scene.mp4"
-            with (
-                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
-                patch("blender_renderer._studio_hdri_path", return_value=None),
-                patch(
-                    "blender_renderer.subprocess.run",
-                    side_effect=subprocess.TimeoutExpired("blender", 600, stderr="slow frame"),
-                ) as run,
-            ):
-                with self.assertRaisesRegex(RuntimeError, "600-second scene render limit"):
-                    render_blender_scene({"image_prompt": "A planet"}, str(output_path))
+    def test_renderer_checks_ffmpeg_before_starting_blender(self):
+        with (
+            patch("blender_renderer.shutil.which", return_value=None),
+            patch("blender_renderer.subprocess.run") as run,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "FFmpeg is required"):
+                render_blender_scene({"image_prompt": "A planet"}, "scene.mp4")
 
-            run.assert_called_once()
-            self.assertFalse(output_path.with_name("scene.scene.json").exists())
-            self.assertFalse(output_path.with_name("scene.part.mp4").exists())
+        run.assert_not_called()
 
-    def test_renderer_retries_failed_eevee_scene_with_cycles_cpu(self):
-        calls = []
+    def test_renderer_fails_explicitly_when_blender_is_missing(self):
+        def missing_blender(name):
+            return "ffmpeg" if name == "ffmpeg" else None
 
-        def fake_run(command, **kwargs):
-            calls.append({**kwargs, "env": kwargs.get("env", {}).copy()})
-            if command[0] == "blender" and len([call for call in calls if call.get("env")]) == 1:
-                return SimpleNamespace(returncode=1, stderr="Eevee EGL failure", stdout="")
-            if command[0] == "blender":
-                frame_prefix = command[command.index("--output") + 1]
-                for frame_number in range(1, 61):
-                    Path(f"{frame_prefix}{frame_number:04d}.png").write_bytes(b"png")
-                return SimpleNamespace(returncode=0, stderr="", stdout="")
-            Path(command[-1]).write_bytes(b"m" * 30000)
-            return SimpleNamespace(returncode=0, stderr="", stdout="")
-
-        with tempfile.TemporaryDirectory() as directory:
-            output_path = Path(directory) / "scene.mp4"
-            with (
-                patch("blender_renderer.shutil.which", side_effect=["blender", "ffmpeg"]),
-                patch("blender_renderer._studio_hdri_path", return_value=None),
-                patch("blender_renderer.subprocess.run", side_effect=fake_run),
-                patch.dict(os.environ, {"BLENDER_RENDER_ENGINE": "EEVEE"}),
-            ):
-                render_blender_scene({"image_prompt": "A planet"}, str(output_path))
-
-            self.assertEqual(calls[0]["env"]["BLENDER_RENDER_ENGINE"], "EEVEE")
-            self.assertEqual(calls[1]["env"]["BLENDER_RENDER_ENGINE"], "CYCLES")
-            self.assertTrue(output_path.is_file())
+        with (
+            patch("blender_renderer.shutil.which", side_effect=missing_blender),
+            patch.dict(os.environ, {"BLENDER_EXECUTABLE": ""}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Blender is required"):
+                render_blender_scene({"image_prompt": "A planet"}, "scene.mp4")
 
     def test_studio_hdri_is_downloaded_once_and_verified(self):
         payload = b"validated environment map"
