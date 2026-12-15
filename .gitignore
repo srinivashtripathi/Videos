@@ -15,3 +15,10 @@ render_package/
 frames/
 moral_package/
 moral_clips/
+moral_art/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.onnx
+**/huggingface/

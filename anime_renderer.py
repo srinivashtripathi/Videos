@@ -288,17 +288,17 @@ def prop_image(name):
     return image
 
 
-def frame(scene, cast, seconds, duration, mouth=0, base=None, active_speaker=None):
-    image = (base if base is not None else background(scene)).copy()
+def frame(scene, cast, seconds, duration, mouth=0, base=None, active_speaker=None, camera=None):
+    progress = min(1, seconds / max(duration, 0.01))
+    image = camera.frame(progress) if camera else (base if base is not None else background(scene)).copy()
     d = ImageDraw.Draw(image)
-    if scene["location"] != "home":
+    if not camera and scene["location"] != "home":
         for cloud in range(3):
             x = (cloud*440 + seconds*7) % 1500-130
             y = 80+cloud*45
             d.ellipse((x, y, x+135, y+25), fill="#e4e5d7")
     actors = scene["actors"]
     poses = []
-    progress = min(1, seconds / max(duration, 0.01))
     for actor in actors:
         x = (330 if actor["side"] == "left" else 780) if len(actors) == 2 else 550
         if actor["action"] == "walk":
@@ -329,7 +329,11 @@ def frame(scene, cast, seconds, duration, mouth=0, base=None, active_speaker=Non
         image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
     if scene["time_of_day"] == "night":
         image = Image.blend(image, Image.new("RGB", SIZE, "#23365f"), 0.16)
-    zoom = {"wide": 1.0, "medium": 1.18, "close": 1.42}[scene["camera"]] + progress*0.035
+    zoom = {"wide": 1.0, "medium": 1.18, "close": 1.42}[scene["camera"]]
+    if not camera:
+        zoom += progress*0.035
+    if zoom == 1:
+        return image
     width, height = round(1280/zoom), round(720/zoom)
     center_x = 640 if len(actors) == 2 else 550
     left = max(0, min(1280-width, center_x-width//2))
@@ -386,7 +390,7 @@ def audio_amplitudes(path):
     ]
 
 
-def render_scene(directory, index, output):
+def render_scene(directory, index, output, art_dir=None):
     package = json.loads((directory / "package.json").read_text(encoding="utf-8"))
     scene = package["scenes"][index-1]
     cast = {c["id"]: c for c in package["characters"]}
@@ -398,7 +402,14 @@ def render_scene(directory, index, output):
     amplitudes = audio_amplitudes(directory / scene["audio"])
     word_starts = [word["start"] for word in scene["words"]]
     duration = scene["duration"]
-    base = background(scene)
+    camera = None
+    if art_dir is not None:
+        from engines.parallax import DepthCamera, MOTIONS
+
+        with Image.open(art_dir / f"scene_{index:03d}.png") as image, \
+             Image.open(art_dir / f"depth_{index:03d}.png") as depth:
+            camera = DepthCamera(image, depth, SIZE, MOTIONS[(index - 1) % len(MOTIONS)])
+    base = None if camera else background(scene)
     log_path = output / f"scene_{index:03d}.log"
     # cwd makes the ASS filename portable, including on Windows.
     font_dir = os.path.relpath(
@@ -429,7 +440,7 @@ def render_scene(directory, index, output):
                     if word["start"] <= current <= word["end"] and word["speaker"] != "narrator":
                         active_speaker = word["speaker"]
                 process.stdin.write(
-                    frame(scene, cast, current, duration, mouth, base, active_speaker).tobytes()
+                    frame(scene, cast, current, duration, mouth, base, active_speaker, camera).tobytes()
                 )
             process.stdin.close()
             if process.wait(timeout=90):
@@ -480,6 +491,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path, default=Path("moral_package"))
     parser.add_argument("--clips-dir", type=Path, default=Path("moral_clips"))
+    parser.add_argument("--art-dir", type=Path, help="Require CPU-painted backgrounds and depth maps.")
     parser.add_argument("--scene-index", type=int)
     parser.add_argument("--assemble", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("final_moral_story.mp4"))
@@ -487,7 +499,7 @@ def main():
     if args.assemble:
         assemble(args.package_dir, args.clips_dir, args.output)
     elif args.scene_index:
-        render_scene(args.package_dir, args.scene_index, args.clips_dir)
+        render_scene(args.package_dir, args.scene_index, args.clips_dir, args.art_dir)
     else:
         parser.error("Choose --scene-index or --assemble.")
 

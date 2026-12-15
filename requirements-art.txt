@@ -1,0 +1,9 @@
+# Install CPU-only torch separately (see autopilot.yml).
+diffusers==0.35.2
+transformers==4.56.2
+accelerate==1.10.1
+huggingface-hub==0.35.3
+safetensors==0.6.2
+numpy==1.26.4
+Pillow>=10,<13
+scipy>=1.11,<2

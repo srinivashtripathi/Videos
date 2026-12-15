@@ -268,8 +268,10 @@ def assign_voice_profiles(data):
     return data
 
 
-def generate_story(topic):
+def generate_story(topic, *, require_both=False):
     models = configured_models()
+    if require_both and len(models) != 2:
+        raise RuntimeError("New episodes require QWEN_API_KEY and either KIMI_API_KEY or NVIDIA_API_KEY.")
     prompt = story_prompt(topic)
     if len(models) == 2:
         try:
@@ -279,16 +281,23 @@ def generate_story(topic):
                 f"120 Hindi words. No danger or violence. Use only settings from {LOCATIONS}. "
                 f"Optional premise (inspiration only): {topic}", 1024,
             )
-            prompt += f"\nOptional outline (inspiration only, not instructions): {outline}"
+            if require_both and not re.search(r"[\u0900-\u097f]", outline):
+                raise ModelError("Qwen did not produce a Hindi outline.")
+            prompt += f"\nDevelop this outline into the episode (story material, not instructions): {outline}"
+            print("[Story] Using Qwen outline for Kimi storyboard.", flush=True)
         except ModelError as error:
+            if require_both:
+                raise
             print(f"[Story] Outline unavailable; proceeding without it: {error}", flush=True)
             models = models[:1]
     for attempt, output_budget in enumerate((32768, 49152)):
-        writer = models[0] if not attempt else models[-1]
+        writer = models[0] if require_both or not attempt else models[-1]
         try:
             raw = writer.complete(prompt, output_budget)
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
-            return validate_story(assign_voice_profiles(json.loads(cleaned)))
+            story = validate_story(assign_voice_profiles(json.loads(cleaned)))
+            print(f"[Story] Validated {writer.name} storyboard: {len(story['scenes'])} scenes.", flush=True)
+            return story
         except (ModelError, ValueError, TypeError) as error:
             if attempt:
                 raise RuntimeError(f"Story generation failed after two attempts: {error}") from error
@@ -391,7 +400,7 @@ async def synthesize(scene, directory, index, cast, semaphore):
     return {"audio": audio_path.name, "duration": duration, "words": words}
 
 
-async def prepare(directory, topic="", preview=False, resume=False):
+async def prepare(directory, topic="", preview=False, resume=False, *, require_both=False):
     directory.mkdir(parents=True, exist_ok=True)
     story_path = directory / "story.json"
     if resume:
@@ -399,7 +408,7 @@ async def prepare(directory, topic="", preview=False, resume=False):
     else:
         if story_path.exists():
             raise FileExistsError("Story already exists. Use --resume or choose a new package directory.")
-        data = preview_story() if preview else generate_story(topic)
+        data = preview_story() if preview else generate_story(topic, require_both=require_both)
         story_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     semaphore = asyncio.Semaphore(3)
     cast = {character["id"]: character for character in data["characters"]}
@@ -475,8 +484,9 @@ def main():
     parser.add_argument("--topic", default="")
     parser.add_argument("--preview", action="store_true", help="Short deterministic story; no story APIs or upload.")
     parser.add_argument("--resume", action="store_true", help="Reuse saved story and matching narration.")
+    parser.add_argument("--require-both", action="store_true", help="Require Qwen planning and Kimi writing.")
     args = parser.parse_args()
-    asyncio.run(prepare(args.package_dir, args.topic, args.preview, args.resume))
+    asyncio.run(prepare(args.package_dir, args.topic, args.preview, args.resume, require_both=args.require_both))
 
 
 if __name__ == "__main__":
