@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from blender_engine import select_render_engine
+from blender_engine import configure_cycles_cpu, select_render_engine
 
 
 def load_blender_scene():
@@ -63,32 +63,7 @@ class BlenderSceneFocusTests(unittest.TestCase):
         self.assertIs(result, marker)
         builder.assert_called_once()
 
-    def test_workbench_request_falls_back_to_available_eevee(self):
-        scene_module = load_blender_scene()
-        scene = SimpleNamespace(
-            render=SimpleNamespace(
-                bl_rna=SimpleNamespace(
-                    properties={
-                        "engine": SimpleNamespace(
-                            enum_items=[SimpleNamespace(identifier="BLENDER_EEVEE")]
-                        )
-                    }
-                ),
-                engine=None,
-            ),
-            eevee=None,
-        )
-        with (
-            patch.dict("os.environ", {"BLENDER_RENDER_ENGINE": "WORKBENCH"}),
-            patch("builtins.print") as print_message,
-        ):
-            result = scene_module.configure_render_engine(scene)
-
-        self.assertEqual(result, "Eevee")
-        self.assertEqual(scene.render.engine, "BLENDER_EEVEE")
-        print_message.assert_called_once()
-
-    def test_workbench_request_falls_back_to_cpu_cycles(self):
+    def test_cycles_configuration_never_selects_another_engine(self):
         scene_module = load_blender_scene()
         scene = SimpleNamespace(
             render=SimpleNamespace(
@@ -101,28 +76,85 @@ class BlenderSceneFocusTests(unittest.TestCase):
                 ),
                 engine=None,
             ),
-            cycles=SimpleNamespace(device=None, samples=None, use_denoising=None),
+            cycles=SimpleNamespace(
+                device=None,
+                samples=None,
+                use_adaptive_sampling=None,
+                adaptive_threshold=None,
+                use_denoising=None,
+                max_bounces=None,
+                diffuse_bounces=None,
+                glossy_bounces=None,
+                transmission_bounces=None,
+                volume_bounces=None,
+                transparent_max_bounces=None,
+                denoiser=None,
+                denoising_input_passes=None,
+            ),
         )
-        with patch.dict("os.environ", {"BLENDER_RENDER_ENGINE": "WORKBENCH"}):
+        with (
+            patch.dict("os.environ", {"BLENDER_RENDER_ENGINE": "CYCLES"}),
+        ):
             result = scene_module.configure_render_engine(scene)
 
         self.assertEqual(result, "Cycles CPU")
         self.assertEqual(scene.render.engine, "CYCLES")
         self.assertEqual(scene.cycles.device, "CPU")
         self.assertEqual(scene.cycles.samples, 16)
+        self.assertTrue(scene.cycles.use_adaptive_sampling)
+        self.assertEqual(scene.cycles.adaptive_threshold, 0.05)
         self.assertTrue(scene.cycles.use_denoising)
+        self.assertEqual(scene.cycles.denoiser, "OPENIMAGEDENOISE")
+        self.assertEqual(scene.cycles.max_bounces, 2)
+        self.assertTrue(scene.render.use_persistent_data)
 
-    def test_workbench_is_selected_when_available(self):
+    def test_cycles_is_the_only_supported_render_engine(self):
         self.assertEqual(
-            select_render_engine(
-                {"BLENDER_WORKBENCH", "BLENDER_EEVEE_NEXT"}, "WORKBENCH"
-            ),
-            "BLENDER_WORKBENCH",
+            select_render_engine({"CYCLES", "BLENDER_EEVEE_NEXT"}, "CYCLES"),
+            "CYCLES",
         )
 
-    def test_workbench_request_errors_when_no_renderer_is_available(self):
-        with self.assertRaisesRegex(RuntimeError, "none of Workbench, Eevee, or Cycles"):
-            select_render_engine(set(), "WORKBENCH")
+    def test_eevee_is_rejected_even_when_available(self):
+        with self.assertRaisesRegex(ValueError, "only supports the Blender Cycles"):
+            select_render_engine({"BLENDER_EEVEE_NEXT", "CYCLES"}, "EEVEE")
+
+    def test_missing_cycles_support_fails_instead_of_falling_back(self):
+        with self.assertRaisesRegex(RuntimeError, "does not provide the Cycles"):
+            select_render_engine({"BLENDER_EEVEE_NEXT", "BLENDER_WORKBENCH"}, "CYCLES")
+
+    def test_cycles_settings_are_configured_for_cpu_cartoon_rendering(self):
+        cycles = SimpleNamespace(
+            device=None,
+            samples=None,
+            use_adaptive_sampling=None,
+            adaptive_threshold=None,
+            use_denoising=None,
+            max_bounces=None,
+            diffuse_bounces=None,
+            glossy_bounces=None,
+            transmission_bounces=None,
+            volume_bounces=None,
+            transparent_max_bounces=None,
+        )
+        scene = SimpleNamespace(
+            cycles=cycles,
+            render=SimpleNamespace(use_persistent_data=False),
+        )
+
+        configure_cycles_cpu(scene)
+
+        self.assertEqual(cycles.device, "CPU")
+        self.assertEqual(cycles.samples, 16)
+        self.assertTrue(cycles.use_adaptive_sampling)
+        self.assertEqual(cycles.adaptive_threshold, 0.05)
+        self.assertTrue(cycles.use_denoising)
+        self.assertEqual(cycles.max_bounces, 2)
+        self.assertEqual(cycles.diffuse_bounces, 1)
+        self.assertEqual(cycles.glossy_bounces, 1)
+        self.assertEqual(cycles.transmission_bounces, 0)
+        self.assertEqual(cycles.volume_bounces, 0)
+        self.assertEqual(cycles.transparent_max_bounces, 2)
+        self.assertTrue(scene.render.use_persistent_data)
 
 
 if __name__ == "__main__":

@@ -91,7 +91,7 @@ class BlenderRendererTests(unittest.TestCase):
             def fake_run(command, **kwargs):
                 calls.append((command, kwargs))
                 if len(calls) == 1:
-                    return SimpleNamespace(returncode=1, stderr="Workbench failed", stdout="")
+                    return SimpleNamespace(returncode=1, stderr="Cycles failed", stdout="")
                 prefix = command[command.index("--output") + 1]
                 for frame_number in range(1, 3):
                     Path(f"{prefix}{frame_number:04d}.jpg").write_bytes(b"jpeg")

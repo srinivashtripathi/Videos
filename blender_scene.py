@@ -8,7 +8,7 @@ import sys
 import bpy
 from mathutils import Vector
 
-from blender_engine import select_render_engine
+from blender_engine import configure_cycles_cpu, select_render_engine
 
 
 PALETTE = {
@@ -212,52 +212,15 @@ def add_area_light(name, location, target, color, energy, size, use_shadow=True)
 
 
 def configure_render_engine(scene):
-    requested = os.environ.get("BLENDER_RENDER_ENGINE", "EEVEE").strip().upper()
+    requested = os.environ.get("BLENDER_RENDER_ENGINE", "CYCLES").strip().upper()
     available = {
         item.identifier
         for item in scene.render.bl_rna.properties["engine"].enum_items
     }
     selected = select_render_engine(available, requested)
-    if requested == "WORKBENCH" and selected != "BLENDER_WORKBENCH":
-        print(
-            f"[Blender] Workbench is unavailable; using {selected} for rendering."
-        )
-
     scene.render.engine = selected
-    if selected == "CYCLES":
-        scene.cycles.device = "CPU"
-        scene.cycles.samples = 16
-        scene.cycles.use_denoising = True
-        return "Cycles CPU"
-
-    if selected == "BLENDER_WORKBENCH":
-        shading = scene.display.shading
-        shading.light = "STUDIO"
-        shading.color_type = "MATERIAL"
-        shading.show_shadows = True
-        shading.show_cavity = True
-        shading.show_specular_highlight = True
-        shading.show_outline = True
-        shading.background_type = "WORLD"
-        if hasattr(shading, "cavity_type"):
-            shading.cavity_type = "BOTH"
-        if hasattr(shading, "curvature_ridge_factor"):
-            shading.curvature_ridge_factor = 1.25
-        if hasattr(shading, "curvature_valley_factor"):
-            shading.curvature_valley_factor = 1.0
-        return "Workbench"
-
-    if hasattr(scene, "eevee"):
-        eevee = scene.eevee
-        if hasattr(eevee, "taa_render_samples"):
-            eevee.taa_render_samples = 8
-        if hasattr(eevee, "taa_samples"):
-            eevee.taa_samples = 8
-        if hasattr(eevee, "use_raytracing"):
-            eevee.use_raytracing = False
-        if hasattr(eevee, "use_fast_gi"):
-            eevee.use_fast_gi = False
-    return "Eevee"
+    configure_cycles_cpu(scene)
+    return "Cycles CPU"
 
 
 def add_arrow(name, start, finish, mat, radius=0.065):

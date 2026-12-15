@@ -2040,7 +2040,7 @@ async def main():
         print(json.dumps(
             {
                 "script_generation": f"Claude ({sg.claude_model})",
-                "3d_animation": "Blender Workbench claymation",
+                "3d_animation": "Blender Cycles CPU claymation",
                 "math_animation": "Manim + LaTeX",
             },
             indent=2,

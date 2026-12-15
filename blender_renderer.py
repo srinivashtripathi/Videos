@@ -72,7 +72,7 @@ def _scene_data(scene: dict | str) -> dict:
 
 def _blender_environment() -> dict:
     environment = os.environ.copy()
-    environment.setdefault("BLENDER_RENDER_ENGINE", "WORKBENCH")
+    environment["BLENDER_RENDER_ENGINE"] = "CYCLES"
     return environment
 
 
@@ -171,7 +171,6 @@ def render_prepared_scene(
     worker = Path(__file__).with_name("blender_render_worker.py")
     render_timeout = timeout or int(os.getenv("BLENDER_RENDER_TIMEOUT_SECONDS", "600"))
     environment = _blender_environment()
-    xvfb_run = shutil.which("xvfb-run")
     last_error = None
 
     for resolution in (100, 65):
@@ -199,8 +198,6 @@ def render_prepared_scene(
             "--resolution",
             str(resolution),
         ]
-        if xvfb_run:
-            command = [xvfb_run, "-a", *command]
         try:
             result = subprocess.run(
                 command,
@@ -212,7 +209,7 @@ def render_prepared_scene(
             )
         except subprocess.TimeoutExpired as error:
             last_error = (
-                f"Workbench render exceeded {render_timeout} seconds at {resolution}% "
+                f"Cycles render exceeded {render_timeout} seconds at {resolution}% "
                 f"resolution: {_process_detail(error)}"
             )
         else:
@@ -233,7 +230,7 @@ def render_prepared_scene(
                 f"[Blender] Scene render failed at {resolution}% resolution; "
                 "retrying with reduced resolution."
             )
-    raise RuntimeError(f"Blender Workbench scene render failed: {last_error}")
+    raise RuntimeError(f"Blender Cycles scene render failed: {last_error}")
 
 
 def encode_scene_frames(

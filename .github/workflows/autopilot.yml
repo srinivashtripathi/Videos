@@ -27,7 +27,7 @@ jobs:
       - name: Install scene preparation dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick libegl1 libegl-mesa0 libgl1-mesa-dri xvfb \
+          sudo apt-get install -y ffmpeg imagemagick \
             libcairo2-dev libpango1.0-dev pkg-config python3-dev \
             texlive-latex-extra texlive-fonts-recommended dvisvgm fonts-noto-core blender
 
@@ -38,9 +38,7 @@ jobs:
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
-          BLENDER_RENDER_ENGINE: WORKBENCH
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
+          BLENDER_RENDER_ENGINE: CYCLES
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
           mkdir -p render_package
@@ -82,7 +80,7 @@ jobs:
       - name: Install headless Blender
         run: |
           sudo apt-get update
-          sudo apt-get install -y blender xvfb
+          sudo apt-get install -y blender
           python -m pip install requests
 
       - uses: actions/download-artifact@v4
@@ -92,10 +90,8 @@ jobs:
 
       - name: Render assigned scene frames
         env:
-          BLENDER_RENDER_ENGINE: WORKBENCH
+          BLENDER_RENDER_ENGINE: CYCLES
           BLENDER_RENDER_TIMEOUT_SECONDS: "480"
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           python render_scene_job.py \
             --package-dir render_package \
