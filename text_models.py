@@ -66,7 +66,7 @@ def qwen_model():
         return None
     model = os.getenv("QWEN_MODEL", "").strip()
     if key.startswith("nvapi-"):
-        return TextModel("Qwen", NVIDIA_URL, model or "qwen/qwen3.5-397b-a17b", key)
+        return TextModel("Qwen", NVIDIA_URL, model or "qwen/qwen4-35b-a3b", key)
     return TextModel("Qwen", DASHSCOPE_URL, model or "qwen-plus", key)
 
 
@@ -76,7 +76,7 @@ def kimi_model():
         return TextModel("Kimi", MOONSHOT_URL, os.getenv("KIMI_MODEL") or "kimi-k3", key)
     key = key or os.getenv("NVIDIA_API_KEY", "").strip()
     if key:
-        return TextModel("Kimi", NVIDIA_URL, os.getenv("NVIDIA_MODEL") or "moonshotai/kimi-k3", key)
+        return TextModel("Kimi", NVIDIA_URL, os.getenv("NVIDIA_MODEL") or "moonshotai/kimi-k3.1-pro", key)
     return None
 
 

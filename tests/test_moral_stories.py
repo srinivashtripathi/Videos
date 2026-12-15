@@ -94,7 +94,7 @@ class MoralStoryTests(unittest.TestCase):
         self.assertEqual(post.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer test-key")
         calls = [call.kwargs["json"] for call in post.call_args_list]
         self.assertEqual([call["max_tokens"] for call in calls], [32768, 49152])
-        self.assertEqual(calls[0]["model"], "moonshotai/kimi-k3")
+        self.assertEqual(calls[0]["model"], "moonshotai/kimi-k3.1-pro")
         self.assertFalse(calls[0]["stream"])
 
     def test_story_generation_requires_a_secret_before_network_access(self):
@@ -132,14 +132,14 @@ class MoralStoryTests(unittest.TestCase):
             moral_story.generate_story("A new friend")
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], text_models.NVIDIA_URL)
-        self.assertTrue(post.call_args.kwargs["json"]["model"].startswith("qwen/"))
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "qwen/qwen4-35b-a3b")
 
     def test_failed_outline_does_not_prevent_kimi_from_writing(self):
         responses = [SimpleNamespace(status_code=429), self.completion(json.dumps(production_story()))]
         with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "NVIDIA_API_KEY": "test"}, clear=True), \
              patch("text_models.requests.post", side_effect=responses) as post:
             moral_story.generate_story("An apology")
-        self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k3")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k3.1-pro")
 
     def test_qwen_check_rejects_invalid_results_without_fallback(self):
         for response in (SimpleNamespace(status_code=401), self.completion(""), self.completion("hello")):
