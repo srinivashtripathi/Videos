@@ -45,11 +45,9 @@ jobs:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements-moral.txt
-      - name: Install lightweight story dependencies
+      - name: Install story, speech and video dependencies
         timeout-minutes: 10
-        run: |
-          bash .github/scripts/install_moral_dependencies.sh
-          pip install -r requirements-moral.txt
+        run: pip install -r requirements-moral.txt
       - name: Check YouTube authorization before paid generation
         if: ${{ !inputs.preview }}
         env:
@@ -123,9 +121,7 @@ jobs:
           python-version: '3.11'
       - name: Install animation dependencies
         timeout-minutes: 10
-        run: |
-          bash .github/scripts/install_moral_dependencies.sh
-          pip install 'Pillow>=10,<14'
+        run: pip install 'Pillow>=10,<14' 'imageio-ffmpeg==0.8.2'
       - uses: actions/download-artifact@v4
         with:
           name: moral-package
@@ -155,9 +151,7 @@ jobs:
           python-version: '3.11'
       - name: Install assembly and uploader dependencies
         timeout-minutes: 10
-        run: |
-          bash .github/scripts/install_moral_dependencies.sh
-          pip install -r requirements-moral.txt
+        run: pip install -r requirements-moral.txt
       - uses: actions/download-artifact@v4
         with:
           name: moral-package

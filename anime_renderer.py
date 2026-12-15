@@ -2,15 +2,17 @@
 
 import argparse
 from array import array
+from bisect import bisect_right
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import time
 
 from PIL import Image, ImageDraw, ImageOps
 
-from moral_story import MIN_DURATION, MAX_DURATION, probe
+from moral_story import FFMPEG, MIN_DURATION, MAX_DURATION, probe
 
 SIZE = (1280, 720)
 FPS = 12
@@ -21,14 +23,31 @@ COLORS = {
     "indigo": ("#6267a5", "#363660", "#d9e8ef"),
     "rose": ("#c46e86", "#813e63", "#ffe0bb"),
 }
+EYE_COLORS = {"brown": "#72503e", "teal": "#4d747b", "amber": "#a66e35", "violet": "#675b98"}
+LOCATION_SKIES = {
+    "village": ((104, 191, 229), (249, 226, 160)),
+    "forest": ((106, 190, 169), (193, 222, 141)),
+    "market": ((245, 166, 135), (250, 219, 168)),
+    "home": ((194, 151, 192), (252, 214, 178)),
+    "river": ((113, 196, 226), (190, 226, 217)),
+    "field": ((250, 191, 102), (237, 226, 150)),
+}
+HAIR_COLORS = {"teal": "#30334c", "saffron": "#68443a", "indigo": "#302d5d", "rose": "#753953"}
 
 
 def background(scene):
-    sky = {
+    location = scene["location"]
+    day_sky = LOCATION_SKIES[location]
+    time_sky = {
         "day": ((110, 185, 218), (240, 233, 188)),
         "sunset": ((94, 103, 158), (255, 190, 132)),
         "night": ((21, 33, 65), (76, 96, 123)),
     }[scene["time_of_day"]]
+    amount = {"day": 0.0, "sunset": 0.35, "night": 0.78}[scene["time_of_day"]]
+    sky = tuple(
+        tuple(round(base * (1 - amount) + tint * amount) for base, tint in zip(day, evening))
+        for day, evening in zip(day_sky, time_sky)
+    )
     image = Image.new("RGB", SIZE)
     draw = ImageDraw.Draw(image)
     for y in range(720):
@@ -76,6 +95,12 @@ def background(scene):
                 for item in range(9):
                     px = x+45+item*30
                     draw.ellipse((px, 370-(item % 2)*12, px+24, 398), fill="#dca754", outline="#9e6843")
+            draw.line((55, 205, 1225, 205), fill="#a56469", width=4)
+            for index, x in enumerate(range(75, 1230, 170)):
+                draw.polygon(
+                    [(x, 207), (x+24, 207), (x+12, 226)],
+                    fill=("#f3d16f", "#ef9aa2", "#a9d8ce")[index % 3],
+                )
         tree(690, 460, 0.7)
     elif location == "forest":
         draw.polygon([(540, 460), (690, 460), (950, 720), (200, 720)], fill="#bcaa7c")
@@ -83,6 +108,9 @@ def background(scene):
             tree(x, y, scale)
         for x in range(10, 1280, 90):
             draw.ellipse((x, 600 + (x % 60), x+45, 645+(x % 60)), fill="#648a65")
+        for x, y, color in ((145, 605, "#f3d16f"), (345, 570, "#ef9aa2"),
+                            (875, 620, "#f4e8a4"), (1110, 575, "#eaa9d0")):
+            draw.ellipse((x-8, y-8, x+8, y+8), fill=color)
     elif location == "river":
         draw.polygon([(690, 465), (890, 465), (1280, 720), (460, 720)], fill="#6aa8b2")
         for y in range(500, 720, 30):
@@ -97,6 +125,8 @@ def background(scene):
                 draw.line((x, y+22, x+4, y-10), fill="#e2cc7a", width=3)
                 draw.line((x+4, y, x-6, y-8), fill="#eee09d", width=3)
         house(950, 350, 0.55)
+        for x in range(35, 1280, 120):
+            draw.ellipse((x, 515+(x % 3)*18, x+16, 531+(x % 3)*18), fill="#f4d676")
     else:
         draw.rectangle((0, 0, 1280, 540), fill="#c6a889")
         for y in range(540, 720, 35):
@@ -115,7 +145,7 @@ def background(scene):
     return image
 
 
-def actor_image(character, actor, progress, seconds, mouth=0):
+def actor_image(character, actor, progress, seconds, mouth=0, speaking=False):
     scale = 2
     image = Image.new("RGBA", (320*scale, 560*scale))
     draw = ImageDraw.Draw(image)
@@ -134,7 +164,7 @@ def actor_image(character, actor, progress, seconds, mouth=0):
         draw.line([(round(x*scale), round(y*scale)) for x, y in points], fill=fill, width=width*scale, joint="curve")
 
     skin, shadow = "#efc3a1", "#d99b88"
-    hair_color = "#343246" if character["palette"] != "saffron" else "#5b3e39"
+    hair_color = HAIR_COLORS[character["palette"]]
     long_hair = character["hair"] in ("long", "bun")
     if long_hair:
         polygon([(101, 80), (88, 130), (82, 245), (235, 245), (226, 105), (203, 70)], hair_color)
@@ -191,14 +221,15 @@ def actor_image(character, actor, progress, seconds, mouth=0):
             eye_height = 11 if emotion == "angry" else 17
             polygon([(x-17, 122), (x-7, 116), (x+11, 118), (x+17, 126),
                      (x+12, 129+eye_height), (x-10, 130+eye_height)], "#fff9ee", width=2)
-            ellipse((x-8, 118, x+10, 131+eye_height), "#4d747b", width=1)
+            iris = EYE_COLORS[character["eye_color"]]
+            ellipse((x-8, 118, x+10, 131+eye_height), iris, width=1)
             ellipse((x-4, 121, x+5, 135+eye_height/2), "#243443", width=1)
             ellipse((x-5, 120, x+1, 126), "#ffffff", outline=None)
             line([(x-18, 122), (x-7, 116), (x+12, 118), (x+18, 124)], width=3)
         tilt = 6 if emotion == "angry" else (-5 if emotion in ("sad", "surprised") else 0)
         line([(x-15, 107-tilt), (x+13, 108+tilt)], hair_color, 3)
     line([(160, 137), (156, 151), (162, 153)], "#b67c74", 2)
-    if mouth > 0.1 and action == "talk":
+    if mouth > 0.1 and (action == "talk" or speaking):
         ellipse((150, 161, 170, 165+mouth*17), "#793e51", width=1)
         ellipse((154, 168+mouth*7, 166, 170+mouth*13), "#df8d92", outline=None)
     elif emotion == "surprised":
@@ -221,6 +252,10 @@ def actor_image(character, actor, progress, seconds, mouth=0):
     else:
         line([(111, 82), (124, 59), (145, 52)], "#5a5265", 3)
     image = image.resize((320, 560), Image.Resampling.LANCZOS)
+    if character["age_group"] == "child":
+        child = image.resize((274, 486), Image.Resampling.LANCZOS)
+        image = Image.new("RGBA", (320, 560))
+        image.paste(child, ((320-child.width)//2, 560-child.height))
     if actor["side"] == "right":
         image = ImageOps.mirror(image)
         right_hand = (320-right_hand[0], right_hand[1])
@@ -253,7 +288,7 @@ def prop_image(name):
     return image
 
 
-def frame(scene, cast, seconds, duration, mouth=0, base=None):
+def frame(scene, cast, seconds, duration, mouth=0, base=None, active_speaker=None):
     image = (base if base is not None else background(scene)).copy()
     d = ImageDraw.Draw(image)
     if scene["location"] != "home":
@@ -269,7 +304,11 @@ def frame(scene, cast, seconds, duration, mouth=0, base=None):
         if actor["action"] == "walk":
             x += (progress-0.5)*130 * (1 if actor["side"] == "left" else -1)
         y = 170+math.sin(seconds*2)*2
-        figure, hand = actor_image(cast[actor["character"]], actor, progress, seconds, mouth)
+        speaking = active_speaker == actor["character"]
+        actor_mouth = mouth if speaking or (active_speaker is None and actor["action"] == "talk") else 0
+        figure, hand = actor_image(
+            cast[actor["character"]], actor, progress, seconds, actor_mouth, speaking,
+        )
         image.paste(figure, (round(x-160), round(y-55)), figure)
         poses.append((x-160+hand[0], y-55+hand[1]))
     if scene["prop"] != "none":
@@ -303,7 +342,7 @@ def ass_time(seconds):
     return f"{centiseconds//360000}:{centiseconds//6000%60:02}:{centiseconds//100%60:02}.{centiseconds%100:02}"
 
 
-def captions(words, path):
+def captions(words, path, cast):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1280
@@ -315,18 +354,28 @@ Style: Default,Noto Sans Devanagari,30,&H00FFFFFF,&H00FFFFFF,&H00202A37,&H90202A
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    groups = []
+    for word in words:
+        if not groups or groups[-1][0]["speaker"] != word["speaker"] or len(groups[-1]) >= 6:
+            groups.append([])
+        groups[-1].append(word)
     lines = []
-    for index in range(0, len(words), 6):
-        group = words[index:index+6]
+    for group in groups:
         text = " ".join(w["text"] for w in group)
         text = text.replace("\\", "").replace("{", "").replace("}", "").replace("\n", " ")
-        lines.append(f"Dialogue: 0,{ass_time(group[0]['start'])},{ass_time(group[-1]['end'])},Default,,0,0,0,,{text}\n")
+        speaker = group[0]["speaker"]
+        label = "कथावाचक" if speaker == "narrator" else cast[speaker]["name"]
+        label = label.replace("\\", "").replace("{", "").replace("}", "").replace("\n", " ")
+        lines.append(
+            f"Dialogue: 0,{ass_time(group[0]['start'])},{ass_time(group[-1]['end'])},"
+            f"Default,,0,0,0,,{{\\b1}}{label}: {{\\b0}}{text}\n"
+        )
     path.write_text(header + "".join(lines), encoding="utf-8")
 
 
 def audio_amplitudes(path):
     pcm = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "s16le", "-ac", "1", "-ar", "12000", "-"],
+        [FFMPEG, "-v", "error", "-i", str(path), "-f", "s16le", "-ac", "1", "-ar", "12000", "-"],
         check=True, capture_output=True, timeout=60,
     )
     samples = array("h", pcm.stdout)
@@ -345,17 +394,21 @@ def render_scene(directory, index, output):
     target = output / f"scene_{index:03d}.mp4"
     temporary = output / f"scene_{index:03d}.partial.mp4"
     ass_path = output / f"scene_{index:03d}.ass"
-    captions(scene["words"], ass_path)
+    captions(scene["words"], ass_path, cast)
     amplitudes = audio_amplitudes(directory / scene["audio"])
+    word_starts = [word["start"] for word in scene["words"]]
     duration = scene["duration"]
     base = background(scene)
     log_path = output / f"scene_{index:03d}.log"
     # cwd makes the ASS filename portable, including on Windows.
+    font_dir = os.path.relpath(
+        Path(__file__).parent / "assets" / "fonts", output.resolve(),
+    ).replace("\\", "/")
     command = [
-        "ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        FFMPEG, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
         "-s", "1280x720", "-r", str(FPS), "-i", "-",
         "-i", str((directory / scene["audio"]).resolve()),
-        "-vf", f"ass={ass_path.name},fps=24",
+        "-vf", f"ass={ass_path.name}:fontsdir={font_dir},fps=24",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-ar", "48000", "-ac", "2",
         "-t", f"{duration:.6f}", "-movflags", "+faststart", temporary.name,
@@ -368,7 +421,16 @@ def render_scene(directory, index, output):
                 if time.monotonic()-started > 600:
                     raise TimeoutError(f"Scene {index} exceeded its 600-second render budget.")
                 mouth = amplitudes[number] if number < len(amplitudes) else 0
-                process.stdin.write(frame(scene, cast, number/FPS, duration, mouth, base).tobytes())
+                current = number/FPS
+                word_index = bisect_right(word_starts, current) - 1
+                active_speaker = ""
+                if word_index >= 0:
+                    word = scene["words"][word_index]
+                    if word["start"] <= current <= word["end"] and word["speaker"] != "narrator":
+                        active_speaker = word["speaker"]
+                process.stdin.write(
+                    frame(scene, cast, current, duration, mouth, base, active_speaker).tobytes()
+                )
             process.stdin.close()
             if process.wait(timeout=90):
                 raise RuntimeError(f"FFmpeg failed; see {log_path}.")
@@ -391,7 +453,7 @@ def validate_video(path, expected=None, tolerance=0.5):
         raise ValueError(f"{path} must have 1280x720 video and narration.")
     if expected is not None and abs(duration-expected) > tolerance:
         raise ValueError(f"{path} is {duration:.3f}s; expected {expected:.3f}s.")
-    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
+    subprocess.run([FFMPEG, "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
                    check=True, capture_output=True, timeout=180)
     return duration
 
@@ -404,7 +466,7 @@ def assemble(directory, clips, target):
     listing = clips / "concat.txt"
     listing.write_text("".join(f"file '{path.name}'\n" for path in paths), encoding="utf-8")
     subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "1",
+        [FFMPEG, "-y", "-v", "error", "-f", "concat", "-safe", "1",
          "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(target)],
         check=True, capture_output=True, timeout=180,
     )

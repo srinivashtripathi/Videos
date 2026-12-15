@@ -20,7 +20,22 @@ def production_story():
     data["scenes"] = []
     for index in range(32):
         scene = deepcopy(templates[index % 3])
-        scene["narration"] = f"उस दिन दृश्य {index} " + " ".join(["उसने सच्चाई की राह पर चलने का कठिन फैसला किया।"] * 3)
+        scene["narration"] = f"उस दिन दृश्य {index} " + " ".join(["उसने सच्चाई की राह पर चलने का कठिन फैसला किया।"] * 2)
+        scene["dialogue"] = [{
+            "character": "asha" if index % 2 == 0 else "dev",
+            "text": f"मैं दृश्य {index} में सही मदद चुनूँगा।",
+        }]
+        scene["story_beat"] = moral_story.STORY_BEATS[min(index // 4, 7)]
+        scene["location"] = moral_story.LOCATIONS[index % len(moral_story.LOCATIONS)]
+        scene["camera"] = ("wide", "medium", "close")[index % 3]
+        scene["time_of_day"] = ("day", "sunset", "night")[index % 3]
+        scene["weather"] = ("clear", "rain")[index % 2]
+        scene["prop"] = moral_story.PROPS[index % len(moral_story.PROPS)]
+        speaker = scene["dialogue"][0]["character"]
+        scene["actors"] = [{
+            "character": speaker, "side": "left", "emotion": moral_story.EMOTIONS[index % 6],
+            "action": moral_story.ACTIONS[index % len(moral_story.ACTIONS)],
+        }]
         data["scenes"].append(scene)
     return data
 
@@ -31,11 +46,28 @@ class MoralStoryTests(unittest.TestCase):
         self.assertIs(moral_story.validate_story(data), data)
 
     def test_duration_floor_is_more_than_six_minutes_not_a_word_count_proxy(self):
-        for duration in (60, 300, 360, 365.99, 601, math.nan, math.inf):
+        for duration in (60, 300, 360, 419.99, 480.01, 601, math.nan, math.inf):
             with self.subTest(duration=duration), self.assertRaises(ValueError):
                 moral_story.validate_duration(duration)
-        for duration in (366, 420, 600):
+        for duration in (420, 450, 480):
             moral_story.validate_duration(duration)
+
+    def test_every_character_has_a_unique_voice_and_spoken_line(self):
+        data = production_story()
+        self.assertEqual(
+            {character["voice_profile"] for character in data["characters"]},
+            set(moral_story.VOICE_PROFILES) & {"warm", "clear"},
+        )
+        self.assertEqual(
+            len(set(moral_story.VOICE_PROFILES.values())), len(moral_story.VOICE_PROFILES),
+        )
+        self.assertEqual(
+            {scene["dialogue"][0]["character"] for scene in data["scenes"]},
+            {character["id"] for character in data["characters"]},
+        )
+        data["characters"][1]["voice_profile"] = data["characters"][0]["voice_profile"]
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            moral_story.validate_story(data)
 
     def test_unsupported_visuals_and_missing_cast_fail_before_paid_narration(self):
         for field, value in (("location", "spaceship"), ("camera", "unknown"), ("prop", "dragon")):
@@ -55,7 +87,10 @@ class MoralStoryTests(unittest.TestCase):
             moral_story.validate_story(data)
         data = production_story()
         narration = data["scenes"][1]["narration"]
-        data["scenes"][1] = {**deepcopy(data["scenes"][0]), "narration": narration}
+        dialogue = [{"character": "asha", "text": "यह अलग और नया संवाद है।"}]
+        data["scenes"][1] = {
+            **deepcopy(data["scenes"][0]), "narration": narration, "dialogue": dialogue,
+        }
         with self.assertRaisesRegex(ValueError, "visual direction"):
             moral_story.validate_story(data)
 
@@ -95,7 +130,7 @@ class MoralStoryTests(unittest.TestCase):
             patch.object(moral_story, "synthesize", side_effect=short_synthesis),
         ):
             directory = Path(temporary)
-            with self.assertRaisesRegex(ValueError, "Narration"):
+            with self.assertRaisesRegex(ValueError, "Combined narration"):
                 asyncio.run(moral_story.prepare(directory))
             self.assertFalse((directory / "package.json").exists())
             self.assertTrue((directory / "story.json").exists())
@@ -113,21 +148,25 @@ class MoralStoryTests(unittest.TestCase):
         a, _ = anime_renderer.actor_image(cast[actor["character"]], actor, .3, 2)
         b, _ = anime_renderer.actor_image(cast[actor["character"]], {**actor, "emotion": "angry"}, .3, 2)
         self.assertIsNotNone(ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox())
+        speaking, _ = anime_renderer.actor_image(cast[actor["character"]], actor, .3, 2, 1, True)
+        quiet, _ = anime_renderer.actor_image(cast[actor["character"]], actor, .3, 2, 0, False)
+        self.assertIsNotNone(ImageChops.difference(speaking.convert("RGB"), quiet.convert("RGB")).getbbox())
 
 
-@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is required.")
+@unittest.skipUnless(Path(moral_story.FFMPEG).is_file(), "Bundled FFmpeg is required.")
 class AnimeAssemblyTests(unittest.TestCase):
     def test_real_encoding_captions_audio_and_duration_gate(self):
         with tempfile.TemporaryDirectory(prefix="anime test ") as temporary:
             directory = Path(temporary)
             audio = directory / "voice.wav"
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                [moral_story.FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
                  str(audio)], check=True, capture_output=True, timeout=15,
             )
             story = moral_story.preview_story()
             scene = {**story["scenes"][0], "audio": audio.name, "duration": 1,
-                     "words": [{"text": "सच्चाई की जीत", "start": 0, "end": .9}]}
+                     "words": [{"text": "सच्चाई की जीत", "start": 0, "end": .9,
+                                "speaker": "narrator"}]}
             package = {"characters": story["characters"], "scenes": [scene], "duration": 1, "preview": True}
             path = directory / "package.json"
             path.write_text(json.dumps(package), encoding="utf-8")
