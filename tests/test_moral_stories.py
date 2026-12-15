@@ -263,6 +263,15 @@ class MoralStoryTests(unittest.TestCase):
         quiet, _ = anime_renderer.actor_image(cast[actor["character"]], actor, .3, 2, 0, False)
         self.assertIsNotNone(ImageChops.difference(speaking.convert("RGB"), quiet.convert("RGB")).getbbox())
 
+    def test_thinking_child_carries_props_below_the_face_on_either_side(self):
+        story = moral_story.preview_story()
+        child = story["characters"][0]
+        actor = story["scenes"][0]["actors"][0]
+        for side in ("left", "right"):
+            figure, (x, y) = anime_renderer.actor_image(child, {**actor, "side": side}, .5, 2)
+            self.assertGreater(y - 20, figure.height // 2)
+            self.assertGreater(figure.getpixel((round(x), round(y)))[3], 200)
+
 
 @unittest.skipUnless(Path(moral_story.FFMPEG).is_file(), "Bundled FFmpeg is required.")
 class AnimeAssemblyTests(unittest.TestCase):

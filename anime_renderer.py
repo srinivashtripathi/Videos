@@ -252,14 +252,18 @@ def actor_image(character, actor, progress, seconds, mouth=0, speaking=False):
     else:
         line([(111, 82), (124, 59), (145, 52)], "#5a5265", 3)
     image = image.resize((320, 560), Image.Resampling.LANCZOS)
+    # Keep the thinking hand at the chin and carry props in the lowered hand.
+    grip_x, grip_y = left_hand if action == "think" else right_hand
     if character["age_group"] == "child":
         child = image.resize((274, 486), Image.Resampling.LANCZOS)
         image = Image.new("RGBA", (320, 560))
         image.paste(child, ((320-child.width)//2, 560-child.height))
+        grip_x = (320-child.width)//2 + grip_x * child.width / 320
+        grip_y = 560-child.height + grip_y * child.height / 560
     if actor["side"] == "right":
         image = ImageOps.mirror(image)
-        right_hand = (320-right_hand[0], right_hand[1])
-    return image, right_hand
+        grip_x = 320-grip_x
+    return image, (grip_x, grip_y)
 
 
 def prop_image(name):
@@ -309,6 +313,11 @@ def frame(scene, cast, seconds, duration, mouth=0, base=None, active_speaker=Non
         figure, hand = actor_image(
             cast[actor["character"]], actor, progress, seconds, actor_mouth, speaking,
         )
+        if camera:
+            shadow = ImageDraw.Draw(image, "RGBA")
+            for radius, opacity in ((93, 18), (80, 22), (68, 30)):
+                shadow.ellipse((x-radius, y+481-radius/7, x+radius, y+481+radius/7),
+                               fill=(34, 29, 49, opacity))
         image.paste(figure, (round(x-160), round(y-55)), figure)
         poses.append((x-160+hand[0], y-55+hand[1]))
     if scene["prop"] != "none":
