@@ -126,7 +126,7 @@ jobs:
           python-version: '3.11'
       - name: Install animation dependencies
         timeout-minutes: 10
-        run: pip install 'Pillow>=10,<14' 'imageio-ffmpeg==0.8.2'
+        run: pip install 'Pillow>=10,<14' 'imageio-ffmpeg==0.8.2' 'requests>=2.31,<3'
       - uses: actions/download-artifact@v4
         with:
           name: moral-package
