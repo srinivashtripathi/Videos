@@ -271,16 +271,22 @@ def generate_story(topic):
         raise RuntimeError("CLAUDE_API_KEY is required.")
     client = anthropic.Anthropic(api_key=key, timeout=240, max_retries=1)
     prompt = story_prompt(topic)
+    output_budgets = (32768, 49152)
     for attempt in range(2):
+        output_budget = output_budgets[attempt]
         response = client.messages.create(
             model=os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5"),
-            max_tokens=16384,
+            max_tokens=output_budget,
             messages=[{"role": "user", "content": prompt}],
         )
         raw = "\n".join(b.text for b in response.content if b.type == "text")
         try:
             if response.stop_reason == "max_tokens":
-                raise ValueError("Claude response exceeded its output-token budget.")
+                used = response.usage.output_tokens
+                raise ValueError(
+                    f"Claude response exceeded its {output_budget}-token output budget "
+                    f"(used {used} tokens)."
+                )
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
             return validate_story(assign_voice_profiles(json.loads(cleaned)))
         except (ValueError, TypeError) as error:

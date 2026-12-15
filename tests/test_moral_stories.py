@@ -2,10 +2,12 @@ import asyncio
 from copy import deepcopy
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -68,6 +70,31 @@ class MoralStoryTests(unittest.TestCase):
         data["characters"][1]["voice_profile"] = data["characters"][0]["voice_profile"]
         with self.assertRaisesRegex(ValueError, "distinct"):
             moral_story.validate_story(data)
+
+    def test_claude_truncation_retries_with_a_larger_output_budget(self):
+        calls = []
+
+        def create(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return SimpleNamespace(
+                    stop_reason="max_tokens", usage=SimpleNamespace(output_tokens=32768),
+                    content=[SimpleNamespace(type="text", text="")],
+                )
+            story = production_story()
+            return SimpleNamespace(
+                stop_reason="end_turn", usage=SimpleNamespace(output_tokens=12000),
+                content=[SimpleNamespace(type="text", text=json.dumps(story, ensure_ascii=False))],
+            )
+
+        client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        module = SimpleNamespace(Anthropic=lambda **_kwargs: client)
+        with patch.dict("sys.modules", {"anthropic": module}), patch.dict(
+            os.environ, {"CLAUDE_API_KEY": "test-key"},
+        ):
+            story = moral_story.generate_story("A gentle teamwork story")
+        self.assertEqual(len(story["scenes"]), 32)
+        self.assertEqual([call["max_tokens"] for call in calls], [32768, 49152])
 
     def test_unsupported_visuals_and_missing_cast_fail_before_paid_narration(self):
         for field, value in (("location", "spaceship"), ("camera", "unknown"), ("prop", "dragon")):
