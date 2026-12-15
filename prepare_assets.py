@@ -25,6 +25,7 @@ ASSET_CREDIT = (
 def main():
     parser = argparse.ArgumentParser(description="Prepare the pinned reusable Blender library.")
     parser.add_argument("--output", type=Path, default=LIBRARY_PATH)
+    parser.add_argument("--rebuild", action="store_true", help="Rebuild an outdated local asset library.")
     args = parser.parse_args()
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -41,7 +42,7 @@ def main():
         str(Path(__file__).with_name("build_asset_library.py")),
         "--", "--source", str(source), "--output", str(output),
     ]
-    if output.is_file():
+    if output.is_file() and not args.rebuild:
         command.append("--verify-only")
     environment = os.environ.copy()
     environment["BLENDER_RENDER_ENGINE"] = "CYCLES"

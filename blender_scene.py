@@ -11,6 +11,7 @@ from mathutils import Vector
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from blender_engine import activate_cycles_cpu
+from storyboard import direct_storyboard, gesture_beats
 
 
 PALETTE = {
@@ -72,6 +73,14 @@ def assign_material(obj, mat):
     obj.data.materials.append(mat)
     obj.color = mat.diffuse_color
     return obj
+
+
+def bind_action(animation, action):
+    animation.action = action
+    if action.slots:
+        animation.action_slot = action.slots[0]
+        if animation.action_slot is None:
+            raise RuntimeError(f"Cannot bind animation slot for {action.name}.")
 
 
 def smooth(obj):
@@ -501,23 +510,63 @@ def storyboard_assets(scene_data):
     return environment, action
 
 
+def animate_story_prop(subject, end_frame):
+    root = bpy.data.objects[f"{subject}_Root"]
+    if subject == "venus_orbit":
+        for frame in range(1, end_frame + 1):
+            phase = (frame - 1) / max(1, end_frame - 1) * 1.4
+            bpy.data.objects["StoryVenus"].location = (
+                1.15 * math.cos(phase), 0, 1.15 * math.sin(phase),
+            )
+            offset = 0.14 * math.sin(phase * 3 + 0.5)
+            radius = 1.15 + 0.09 * math.cos(phase * 3)
+            bpy.data.objects["QuasiSatellite"].location = (
+                radius * math.cos(phase + offset), -0.1,
+                radius * math.sin(phase + offset),
+            )
+            for name in ("StoryVenus", "QuasiSatellite"):
+                bpy.data.objects[name].keyframe_insert("location", frame=frame)
+    elif subject == "poster":
+        for name, reveal in (("PosterCode", False), ("PosterName", True)):
+            obj = bpy.data.objects[name]
+            for frame, hidden in ((1, reveal), (end_frame // 2, reveal), (end_frame // 2 + 1, not reveal), (end_frame, not reveal)):
+                obj.hide_render = hidden
+                obj.keyframe_insert("hide_render", frame=frame)
+    elif subject == "atom":
+        for index in range(3):
+            electron = bpy.data.objects[f"Electron{index}"]
+            for frame in range(1, end_frame + 1):
+                angle = index * 2.1 + (frame - 1) / max(1, end_frame - 1) * math.tau
+                electron.location = (math.cos(angle), 0.3 * math.sin(angle), math.sin(angle))
+                electron.keyframe_insert("location", frame=frame)
+    else:
+        animate_rotation(root, end_frame, turns=0.15 if subject == "asteroid" else 0.035)
+
+
 def create_scene(scene_data, output_path, duration, build_only=False):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
-    environment, action_name = storyboard_assets(scene_data)
+    scene_data = direct_storyboard([scene_data])[0]
+    environment = scene_data["environment"]
+    presenter = scene_data["shot_type"] == "presenter"
+    subject = scene_data["visual_subject"]
+    actions = scene_data["gesture_sequence"]
     library = scene_data.get("asset_library", "")
     if not os.path.isfile(library):
         raise RuntimeError("Reusable asset library is missing. Run python prepare_assets.py first.")
     with bpy.data.libraries.load(library, link=False) as (source, target):
-        target.collections = ["Character", "Lighting", f"Set_{environment}"]
-        target.actions = [action_name]
+        target.collections = [
+            "Lighting", f"Set_{environment}",
+            *(["Character", "Stage"] if presenter else []),
+            *([f"Prop_{subject}"] if subject != "none" else []),
+        ]
+        target.actions = list(actions) if presenter else []
     scene = bpy.context.scene
     for collection in target.collections:
         if collection is None:
             raise RuntimeError("Reusable library is missing a required collection.")
         collection.hide_render = False
         scene.collection.children.link(collection)
-    scene_index = max(1, int(scene_data.get("scene_index", 1)))
     end_frame = max(36, int(duration * 12))
     render_engine_name = configure_render_engine(scene)
     scene.render.resolution_x = 720
@@ -540,36 +589,60 @@ def create_scene(scene_data, output_path, duration, build_only=False):
         scene.render.use_motion_blur = False
 
     scene.world.use_nodes = True
-    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.18
-    rig = bpy.data.objects["CharacterRig"]
-    rig.animation_data_clear()
-    rig.animation_data_create()
-    action = next((item for item in target.actions if item is not None), None)
-    if action is None:
-        raise RuntimeError(f"Reusable library is missing action {action_name}.")
-    track = rig.animation_data.nla_tracks.new()
-    strip = track.strips.new(action_name, 1, action)
-    strip.scale = 0.5
-    strip.repeat = max(1, end_frame / max(1, strip.frame_end - strip.frame_start) + 1)
-    strip.frame_end = end_frame
-    mouth = bpy.data.objects["CharacterMouth"].data.shape_keys.key_blocks
-    amplitudes = scene_data.get("mouth_amplitudes", [])
-    for frame in range(1, end_frame + 1):
-        value = float(amplitudes[frame - 1]) if frame <= len(amplitudes) else 0.0
-        value = max(0.0, min(1.0, value))
-        mouth["Open_Mid"].value = min(1, value * 2) * (1 - max(0, value * 2 - 1))
-        mouth["Open_Wide"].value = max(0, value * 2 - 1)
-        mouth["Open_Mid"].keyframe_insert("value", frame=frame)
-        mouth["Open_Wide"].keyframe_insert("value", frame=frame)
-    camera = bpy.data.objects[f"PortraitCamera{(scene_index - 1) % 3}"]
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.06 if environment == "Space" else 0.18
+    if environment == "Space":
+        scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.008, 0.015, 0.045, 1)
+    if presenter:
+        rig = bpy.data.objects["CharacterRig"]
+        rig.animation_data_clear()
+        rig.animation_data_create()
+        for action_name, start, end in gesture_beats(actions, end_frame):
+            action = bpy.data.actions.get(action_name)
+            if action is None:
+                raise RuntimeError(f"Reusable library is missing action {action_name}.")
+            track = rig.animation_data.nla_tracks.new()
+            strip = track.strips.new(action_name, start, action)
+            bind_action(strip, action)
+            strip.scale = (end - start) / max(1, action.frame_range[1] - action.frame_range[0])
+            strip.repeat = 1
+            strip.frame_end = end
+            strip.blend_in = 3 if start > 1 else 0
+            strip.blend_out = 0
+            strip.extrapolation = "NOTHING"
+        mouth = bpy.data.objects["CharacterMouth"].data.shape_keys.key_blocks
+        amplitudes = scene_data.get("mouth_amplitudes", [])
+        for frame in range(1, end_frame + 1):
+            value = float(amplitudes[frame - 1]) if frame <= len(amplitudes) else 0.0
+            value = max(0.0, min(1.0, value))
+            mouth["Open_Mid"].value = min(1, value * 2) * (1 - max(0, value * 2 - 1))
+            mouth["Open_Wide"].value = max(0, value * 2 - 1)
+            mouth["Open_Mid"].keyframe_insert("value", frame=frame)
+            mouth["Open_Wide"].keyframe_insert("value", frame=frame)
+        if subject != "none":
+            bpy.data.objects["CharacterRoot"].location.x = 0.65
+            prop = bpy.data.objects[f"{subject}_Root"]
+            prop.scale = (0.5,) * 3
+            prop.location.x = -0.95
+    if subject != "none":
+        animate_story_prop(subject, end_frame)
+    camera = bpy.data.objects["PortraitCamera0"]
     scene.camera = camera
-    for frame, push_in in ((1, 0), (end_frame, 0.3)):
-        camera.location.y += push_in
+    shot = scene_data["camera_shot"]
+    camera.data.lens = 42 if presenter else (60 if shot == "detail" else 42)
+    for frame, progress in ((1, 0), (end_frame, 1)):
+        camera.location = (
+            -0.8 + progress * 1.6 if shot == "orbit" else 0,
+            -8 + progress * (0.8 if shot == "detail" else 0.25),
+            2.3 if shot != "detail" else 1.9,
+        )
         camera.rotation_euler = (
-            Vector((0, 0, 1.5)) - camera.location
+            Vector((0, 0, 1.7)) - camera.location
         ).to_track_quat("-Z", "Y").to_euler()
         camera.keyframe_insert("location", frame=frame)
         camera.keyframe_insert("rotation_euler", frame=frame)
+    scene["visual_subject"] = subject
+    scene["shot_type"] = scene_data["shot_type"]
+    scene["environment"] = environment
     bpy.ops.file.pack_all()
     scene.render.use_file_extension = True
     scene.frame_set(1)

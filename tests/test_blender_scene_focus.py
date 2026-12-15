@@ -42,6 +42,15 @@ def load_blender_scene():
 
 
 class BlenderSceneFocusTests(unittest.TestCase):
+    def test_legacy_action_slot_is_bound_for_animation_and_nla(self):
+        scene = load_blender_scene()
+        slot = object()
+        action = SimpleNamespace(name="Talking", slots=[slot])
+        for owner in (SimpleNamespace(action=None), SimpleNamespace(action=None)):
+            scene.bind_action(owner, action)
+            self.assertIs(owner.action, action)
+            self.assertIs(owner.action_slot, slot)
+
     def test_worker_uses_scene_frame_bounds_and_skips_completed_frames(self):
         class RenderSettings:
             __slots__ = (

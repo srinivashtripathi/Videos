@@ -92,7 +92,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: assets/cache
-          key: cartoon-assets-v1-${{ hashFiles('prepare_assets.py', 'build_asset_library.py', 'blender_scene.py') }}
+          key: cartoon-assets-v2-${{ hashFiles('prepare_assets.py', 'build_asset_library.py', 'blender_scene.py', 'storyboard.py') }}
 
       - name: Prepare and verify packed animated asset library
         run: python prepare_assets.py

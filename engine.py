@@ -31,6 +31,7 @@ from moviepy.editor import (
 )
 import moviepy.video.fx.all as vfx
 import moviepy.audio.fx.all as afx
+from storyboard import STORYBOARD_RULES, direct_storyboard
 
 CLAUDE_JSON_MAX_TOKENS = 8192
 CLAUDE_SELECTOR_MAX_TOKENS = 1024
@@ -1023,6 +1024,7 @@ class ClaudeHealer:
             f"causal escalation, factual boundaries, a clear payoff, and a final line that loops into the opening. "
             f"Ensure 'scenes' contains {target_scenes} English scene objects (each with "
             f"'image_prompt' and 'motion_prompt'). Keep all scene prompts in this consistent style: "
+            f"{STORYBOARD_RULES} "
             f"{CLAYMATION_STYLE} Animate as expressive anime-inspired, frame-by-frame clay stop motion "
             f"with readable poses and purposeful camera movement, not smooth generic CGI. Preserve "
             f"'youtube_title', 'youtube_description', "
@@ -1054,6 +1056,7 @@ class ClaudeHealer:
             f"Return ONLY valid raw JSON with keys: 'script' (165-185 words natural Hindi in Devanagari, "
             f"no emojis or markdown), 'scenes' (array of {target_scenes} objects, each with 'image_prompt' and "
             f"'motion_prompt' in English, using this visual style: {CLAYMATION_STYLE}), "
+            f"{STORYBOARD_RULES} "
             f"'youtube_title' (catchy Hindi/Hinglish title under 85 chars + #Shorts), "
             f"'youtube_description' (2-line Hindi hook + 5 hashtags), and 'youtube_tags' (array of 10 strings)."
             if expect_json
@@ -1592,8 +1595,7 @@ STRICT RULES FOR THE {n_scenes} SCENES (ALL IN ENGLISH):
 Each scene object MUST have:
 - "image_prompt": {CLAYMATION_STYLE} Depict the exact story beat with a strong focal subject, readable foreground and background, and a distinct composition. Scene 1 is the opening frame: show the hook instantly with a striking expression or scale; no establishing shot or title card.
 - "motion_prompt": Animate the exact story beat as expressive anime-inspired claymation, using deliberate frame-by-frame poses, readable silhouettes, small anticipation and follow-through, handmade environmental movement, and one purposeful camera move. Use visual comedy only when it fits the factual story. No frozen subjects, slideshow motion, sudden cuts, morphing, or smooth generic CGI.
-- "environment": Select one available reusable set: "Studio", "Space", "History", or "Lab".
-- "character_action": Select one baked character action: "Idle", "Talking", "Walking", or "Surprised". A consistent stylized presenter illustrates the narration; avoid promising unavailable characters or custom physical simulations.
+- Renderable direction: {STORYBOARD_RULES}
 - "math_formula" (optional): a concise LaTeX expression for a scene that explains a mathematical or scientific relationship. Use only basic operators and allow-listed commands such as \\frac, \\sqrt, \\pi, \\theta, \\Delta, \\times, and \\cdot. Omit it for other scenes.
 Scenes must follow the script in order, change the composition or reveal new visual information at each beat, and communicate the hook, clues, escalation, and payoff. Keep characters consistent when present; do not add text, captions, logos, or an unsupported protagonist.
 
@@ -1627,6 +1629,7 @@ Return ONLY raw JSON with keys:
             "opening naturally. Never add unsupported real-world claims or misleading clickbait. "
             "Keep the Devanagari Hindi script strictly 165-185 words, conversational, with no emojis or stage directions. "
             f"Ensure exactly {n_scenes} scenes follow the script in order, preserving character appearance when characters are present. "
+            f"{STORYBOARD_RULES} "
             "Preserve or add a concise math_formula in scenes that explain a mathematical or scientific relationship; "
             "use only basic LaTeX operators and safe commands (frac, sqrt, pi, theta, Delta, times, cdot), without "
             "text, input, or custom LaTeX commands. Omit math_formula where it does not help explain the scene. "
@@ -1997,7 +2000,7 @@ def build_render_package(data: dict, topic: str, audio_file: str, duration: floa
 
     from blender_renderer import prepare_blender_scene
 
-    scenes = data.get("scenes", [])
+    scenes = direct_storyboard(data.get("scenes", []), topic)
     if not scenes:
         raise RuntimeError("Claude returned no scenes to place in the render package.")
     scene_duration = max(3, math.ceil((duration + (len(scenes) - 1) * 0.25) / len(scenes)))
@@ -2190,7 +2193,7 @@ async def main():
 
     # 5. Render every visual scene locally with Blender or Manim.
     assets = []
-    scenes = enriched.get("scenes", [])
+    scenes = direct_storyboard(enriched.get("scenes", []), topic)
     for i, scene_obj in enumerate(scenes):
         asset = MediaEngine.generate_animated_scene(
             scene_obj,
