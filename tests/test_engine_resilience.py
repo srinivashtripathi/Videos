@@ -9,9 +9,30 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import edge_tts
 import engine
+from text_models import ModelError
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
+    def test_safe_call_fails_fast_on_model_client_error(self):
+        safeguards = engine.APISafeguardManager.__new__(engine.APISafeguardManager)
+        safeguards.healer = SimpleNamespace(fix_error=Mock())
+        response = SimpleNamespace(status_code=401)
+        failure = ModelError("Qwen: HTTP 401", response=response)
+        failing_call = Mock(side_effect=failure)
+
+        with patch("engine.time.sleep") as sleep:
+            with self.assertRaisesRegex(ModelError, "HTTP 401") as caught:
+                safeguards.safe_call(
+                    failing_call,
+                    "Tier-1 Hindi Script",
+                    {},
+                )
+
+        self.assertIs(caught.exception, failure)
+        failing_call.assert_called_once_with()
+        safeguards.healer.fix_error.assert_not_called()
+        sleep.assert_not_called()
+
     def test_api_safeguards_route_writing_to_kimi_and_editing_to_qwen(self):
         with patch.dict(os.environ, {"KIMI_API_KEY": "nvapi-kimi", "QWEN_API_KEY": "sk-qwen"}, clear=True):
             safeguards = engine.APISafeguardManager()

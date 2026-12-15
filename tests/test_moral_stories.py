@@ -77,6 +77,17 @@ class MoralStoryTests(unittest.TestCase):
         for duration in (420, 450, 480):
             moral_story.validate_duration(duration)
 
+    def test_encoded_duration_allows_codec_tolerance_without_weakening_package_bounds(self):
+        for duration, expected in ((420, 420), (480, 480), (480.1, 480)):
+            with self.subTest(duration=duration):
+                moral_story.validate_encoded_duration(duration, expected)
+        for duration, expected in (
+            (419.5, 420), (417.99, 420), (482.01, 480),
+            (math.nan, 420), (math.inf, 480),
+        ):
+            with self.subTest(duration=duration), self.assertRaises(ValueError):
+                moral_story.validate_encoded_duration(duration, expected)
+
     def test_every_character_has_a_unique_voice_and_spoken_line(self):
         data = production_story()
         self.assertEqual(
@@ -159,21 +170,65 @@ class MoralStoryTests(unittest.TestCase):
                 )
 
     def test_failed_kimi_draft_can_resume_saved_outline_without_another_qwen_call(self):
-        qwen = SimpleNamespace(name="Qwen", complete=unittest.mock.Mock(return_value="दो दोस्त और एक बगीचा"))
-        kimi = SimpleNamespace(name="Kimi", complete=unittest.mock.Mock(side_effect=text_models.ModelError("HTTP 503")))
+        unavailable = SimpleNamespace(status_code=503, close=lambda: None)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            with patch("moral_story.configured_models", return_value=[kimi, qwen]):
+            with patch.dict(os.environ, {
+                "QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi",
+            }, clear=True), patch("text_models.requests.post", side_effect=[
+                self.completion("दो दोस्त और एक बगीचा"), unavailable, unavailable,
+            ]) as post:
                 with self.assertRaisesRegex(RuntimeError, "503"):
                     moral_story.generate_story("garden", require_both=True, directory=path)
                 saved = json.loads((path / "outline.json").read_text(encoding="utf-8"))
-                kimi.complete.side_effect = None
-                kimi.complete.return_value = json.dumps(production_story(), ensure_ascii=False)
+                self.assertEqual(post.call_count, 3)
+            with patch.dict(os.environ, {"KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+                 patch("text_models.requests.post", return_value=self.stream_response(
+                     json.dumps(production_story(), ensure_ascii=False),
+                 )) as post:
                 moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
-                self.assertEqual(qwen.complete.call_count, 1)
-                self.assertIn(saved["variation"], kimi.complete.call_args.args[0])
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(post.call_args.args[0], text_models.NVIDIA_URL)
+                self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k3.1-pro")
+                self.assertTrue(post.call_args.kwargs["json"]["stream"])
+                prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+                self.assertIn(saved["variation"], prompt)
+                self.assertIn(saved["outline"], prompt)
                 with self.assertRaisesRegex(ValueError, "topic differs"):
                     moral_story.generate_story("other", require_both=True, directory=path, resume_outline=True)
+                post.assert_called_once()
+
+    def test_failed_kimi_draft_can_resume_saved_outline_with_both_providers(self):
+        unavailable = SimpleNamespace(status_code=503, close=lambda: None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch.dict(os.environ, {
+                "QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi",
+            }, clear=True), patch("text_models.requests.post", side_effect=[
+                self.completion("दो दोस्त और एक बगीचा"), unavailable, unavailable,
+            ]) as post:
+                with self.assertRaisesRegex(RuntimeError, "503"):
+                    moral_story.generate_story("garden", require_both=True, directory=path)
+                saved = json.loads((path / "outline.json").read_text(encoding="utf-8"))
+                self.assertEqual(post.call_count, 3)
+                self.assertEqual(post.call_args_list[0].args[0], text_models.NVIDIA_URL)
+                self.assertEqual(
+                    [call.kwargs["json"]["model"] for call in post.call_args_list],
+                    ["qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro", "moonshotai/kimi-k3.1-pro"],
+                )
+            with patch.dict(os.environ, {
+                "QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi",
+            }, clear=True), patch("text_models.requests.post", return_value=self.stream_response(
+                json.dumps(production_story(), ensure_ascii=False),
+            )) as post:
+                moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(post.call_args.args[0], text_models.NVIDIA_URL)
+                self.assertEqual(post.call_args.kwargs["json"]["model"], "moonshotai/kimi-k3.1-pro")
+                self.assertTrue(post.call_args.kwargs["json"]["stream"])
+                prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+                self.assertIn(saved["variation"], prompt)
+                self.assertIn(saved["outline"], prompt)
 
     def test_qwen_outline_guides_kimi_and_qwen_recovers_invalid_draft(self):
         responses = [
@@ -312,6 +367,14 @@ class MoralStoryTests(unittest.TestCase):
                 moral_story.generate_story("", require_both=True)
             post.assert_called_once()
 
+    def test_http_model_error_retains_response_for_callers(self):
+        response = SimpleNamespace(status_code=401)
+        model = text_models.TextModel("Qwen", text_models.DASHSCOPE_URL, "qwen-plus", "test-key")
+        with patch("text_models.requests.post", return_value=response):
+            with self.assertRaisesRegex(text_models.ModelError, "HTTP 401") as caught:
+                model.complete("test prompt", 128)
+        self.assertIs(caught.exception.response, response)
+
     def test_qwen_check_rejects_invalid_results_without_fallback(self):
         for response in (SimpleNamespace(status_code=401), self.completion(""), self.completion("hello")):
             with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "NVIDIA_API_KEY": "test"}, clear=True), \
@@ -367,6 +430,38 @@ class MoralStoryTests(unittest.TestCase):
                 )
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "language unsuitable"):
                 moral_story.validate_story(data)
+
+    def test_inflected_hindi_terms_and_nukta_spelling_are_screened(self):
+        for term in ("हथियारों", "बंदूकें", "बंदूकों", "गालियाँ", "गालियां", "गालियों",
+                     "ज़हर", "ज़हर"):
+            for field in ("narration", "dialogue"):
+                data = moral_story.preview_story()
+                if field == "narration":
+                    data["scenes"][0]["narration"] += f" {term}।"
+                else:
+                    data["scenes"][0]["dialogue"][0]["text"] += f" {term}।"
+                with self.subTest(term=term, field=field), self.assertRaisesRegex(ValueError, "unsuitable"):
+                    moral_story.validate_story(data, preview=True)
+        for text in ("बंगाली", "कंगाली", "हथियारोंवाला", "बंदूकेंघर", "गालियाँवाली"):
+            with self.subTest(text=text):
+                self.assertFalse(moral_story._contains_unsafe_story_term(text))
+
+    def test_audience_visible_metadata_and_character_names_are_screened(self):
+        for preview in (False, True):
+            for field in ("title", "description", "moral", "name"):
+                data = moral_story.preview_story() if preview else production_story()
+                if field == "name":
+                    data["characters"][0]["name"] = "गालियाँ"
+                else:
+                    data[field] += " हथियारों।"
+                with self.subTest(preview=preview, field=field), self.assertRaisesRegex(
+                    ValueError, f"{field} contains language unsuitable"
+                ):
+                    moral_story.validate_story(data, preview=preview)
+            data = moral_story.preview_story() if preview else production_story()
+            data["title"] = "बंगाली दोस्त"
+            data["characters"][0]["name"] = "बंगाली"
+            self.assertIs(moral_story.validate_story(data, preview=preview), data)
 
     def test_missing_speakers_are_named_in_validation_and_rewrite_feedback(self):
         invalid_story = production_story()

@@ -94,7 +94,9 @@ jobs:
           from pathlib import Path
           import subprocess
 
-          from moral_story import FFMPEG, probe, validate_duration
+          from moral_story import (
+              FFMPEG, probe, validate_duration, validate_encoded_duration,
+          )
 
           package = json.loads(Path("moral_package/package.json").read_text(encoding="utf-8"))
           if package.get("preview") is not False or len(package["scenes"]) != 32:
@@ -103,15 +105,13 @@ jobs:
           video = Path("saved_episode/final_moral_story.mp4")
           data = probe(video)
           duration = float(data["format"]["duration"])
-          validate_duration(duration)
           streams = data["streams"]
           videos = [stream for stream in streams if stream["codec_type"] == "video"]
           if len(videos) != 1 or (videos[0]["width"], videos[0]["height"]) != (1280, 720):
               raise ValueError("The episode must have one 1280x720 video stream.")
           if not any(stream["codec_type"] == "audio" for stream in streams):
               raise ValueError("The episode has no narration audio.")
-          if abs(duration - package["duration"]) > 2:
-              raise ValueError("Saved MP4 duration does not match the prepared story.")
+          validate_encoded_duration(duration, package["duration"])
           subprocess.run(
               [FFMPEG, "-v", "error", "-xerror", "-i", str(video), "-f", "null", "-"],
               check=True, capture_output=True, timeout=180,

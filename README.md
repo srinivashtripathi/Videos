@@ -81,6 +81,8 @@ The first command renders only scene 1; assembly requires **all** scenes. The wo
 python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json --made-for-kids
 ```
 
+Use `--clips-dir PATH` to store intermediate scene clips elsewhere. Hindi captions use the bundled Noto Sans Devanagari font, including when the clips directory is on another drive.
+
 To try the visual style without story APIs or uploading, use a fresh package:
 
 ```shell

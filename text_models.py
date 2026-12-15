@@ -16,6 +16,10 @@ DASHSCOPE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/com
 class ModelError(RuntimeError):
     """A provider could not return a complete text response."""
 
+    def __init__(self, message, response=None):
+        super().__init__(message)
+        self.response = response
+
 
 def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
     content = []
@@ -111,7 +115,7 @@ class TextModel:
             if response.status_code != 200:
                 if streaming:
                     response.close()
-                raise ModelError(f"{label}: HTTP {response.status_code}")
+                raise ModelError(f"{label}: HTTP {response.status_code}", response=response)
             if streaming:
                 try:
                     return read_kimi_stream(response, label, payload["max_tokens"], deadline, on_fragment)
