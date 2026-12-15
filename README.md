@@ -1,6 +1,6 @@
-# Manual YouTube Shorts Pipeline
+# YouTube Shorts Pipeline
 
-The GitHub Actions workflow is **manual-only**; the schedule has been removed. Start it any time from **Actions → Manual YouTube Shorts Pipeline → Run workflow** and optionally provide a custom topic.
+The GitHub Actions workflow runs **twice daily at 08:00 and 20:00 UTC** (13:30 and 01:30 IST), using cron `0 8,20 * * *`. GitHub may delay scheduled starts. Start it manually any time from **Actions → YouTube Shorts Pipeline → Run workflow** and optionally provide a custom topic.
 
 The pipeline uses Claude to select or develop a topic, write the Hindi narration and storyboard, and produce YouTube metadata. It synthesizes narration with Edge TTS, renders formula scenes with Manim + LaTeX, and saves each animated Blender scene once. A GitHub Actions matrix renders **12-frame chunks with up to 20 concurrent workers**, then FFmpeg and MoviePy assemble the portrait video, burn in Hindi captions, and upload publicly to YouTube. Available concurrency depends on your GitHub plan and other running jobs; 20 is a maximum, not a reservation.
 
@@ -33,7 +33,7 @@ Set the optional `GEMINI_API_KEY` secret, then run **Actions → Check Gemini AP
 
 ## Running the workflow
 
-Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a run. Normal runs upload publicly. No scheduled executions are configured.
+Use **Actions → YouTube Shorts Pipeline → Run workflow** to start a manual run. Normal and scheduled runs upload publicly. Scheduled runs choose a topic automatically, use 12-frame chunks, and do not enable smoke-test mode.
 
 Normal runs verify the YouTube OAuth refresh token before calling Claude or generating narration. Expired, revoked, or mismatched credentials stop preparation without spending Claude credits. This check does not guarantee upload quota, permissions, or later service availability.
 
