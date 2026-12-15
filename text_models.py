@@ -16,6 +16,11 @@ DASHSCOPE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/com
 class ModelError(RuntimeError):
     """A provider could not return a complete text response."""
 
+    def __init__(self, message, *, response=None, retryable=False):
+        super().__init__(message)
+        self.response = response
+        self.retryable = retryable
+
 
 def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
     content = []
@@ -55,7 +60,7 @@ def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
 
     for line in response.iter_lines(decode_unicode=False):
         if time.monotonic() > deadline:
-            raise ModelError(f"{label}: stream exceeded time limit")
+            raise ModelError(f"{label}: stream exceeded time limit", retryable=True)
         if isinstance(line, bytes):
             line = line.decode("utf-8")
         if not line:
@@ -69,7 +74,7 @@ def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
     if event and not done:
         consume(event)
     if finish_reason in ("length", "max_tokens"):
-        raise ModelError(f"{label}: truncated at {max_tokens} tokens")
+        raise ModelError(f"{label}: truncated at {max_tokens} tokens", retryable=True)
     if not done or finish_reason != "stop":
         raise ModelError(f"{label}: incomplete stream")
     result = "".join(content).strip()
@@ -99,6 +104,8 @@ class TextModel:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         elif "kimi-k3" in self.model:
             payload["reasoning_effort"] = "low"
+        if self.model == "moonshotai/kimi-k2.5":
+            payload["max_tokens"] = min(max_tokens, 32768)
 
         label = f"{self.name} ({self.model})"
         print(f"[Text] Requesting {label}", flush=True)
@@ -111,18 +118,24 @@ class TextModel:
             if response.status_code != 200:
                 if streaming:
                     response.close()
-                raise ModelError(f"{label}: HTTP {response.status_code}")
+                raise ModelError(
+                    f"{label}: HTTP {response.status_code}", response=response,
+                    retryable=response.status_code == 429 or 500 <= response.status_code < 600,
+                )
             if streaming:
                 try:
                     return read_kimi_stream(response, label, payload["max_tokens"], deadline, on_fragment)
                 finally:
                     response.close()
         except requests.RequestException as error:
-            raise ModelError(f"{label}: {type(error).__name__}") from None
+            raise ModelError(
+                f"{label}: {type(error).__name__}",
+                retryable=isinstance(error, (requests.Timeout, requests.ConnectionError)),
+            ) from None
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") in ("length", "max_tokens"):
-                raise ModelError(f"{label}: truncated at {payload['max_tokens']} tokens")
+                raise ModelError(f"{label}: truncated at {payload['max_tokens']} tokens", retryable=True)
             content = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise ModelError(f"{label}: malformed chat completion") from None

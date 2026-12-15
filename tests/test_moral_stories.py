@@ -76,6 +76,11 @@ class MoralStoryTests(unittest.TestCase):
                 moral_story.validate_duration(duration)
         for duration in (420, 450, 480):
             moral_story.validate_duration(duration)
+        for duration in (420, 480.1, 482):
+            moral_story.validate_encoded_duration(duration)
+        for duration in (419.99, 482.01, math.nan):
+            with self.assertRaises(ValueError):
+                moral_story.validate_encoded_duration(duration)
 
     def test_every_character_has_a_unique_voice_and_spoken_line(self):
         data = production_story()
@@ -96,6 +101,8 @@ class MoralStoryTests(unittest.TestCase):
 
     def test_kimi_truncation_retries_with_a_larger_output_budget(self):
         story = production_story()
+        for character in story["characters"]:
+            del character["voice_profile"]
         bodies = [
             {"choices": [{"finish_reason": "length", "message": {"content": ""}}],
              "usage": {"completion_tokens": 32768}},
@@ -111,6 +118,7 @@ class MoralStoryTests(unittest.TestCase):
         ):
             story = moral_story.generate_story("A gentle teamwork story")
         self.assertEqual(len(story["scenes"]), 32)
+        self.assertEqual([character["voice_profile"] for character in story["characters"]], ["warm", "clear"])
         self.assertEqual(post.call_args_list[0].args[0], text_models.NVIDIA_URL)
         self.assertEqual(post.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer test-key")
         calls = [call.kwargs["json"] for call in post.call_args_list]
@@ -126,6 +134,27 @@ class MoralStoryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "NVIDIA_API_KEY"):
                 moral_story.generate_story("a story")
         post.assert_not_called()
+
+    def test_kimi_only_resume_keeps_saved_outline(self):
+        response = self.stream_response(json.dumps(production_story(), ensure_ascii=False))
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"NVIDIA_API_KEY": "test-key"}, clear=True), \
+             patch("text_models.requests.post", return_value=response) as post:
+            path = Path(directory)
+            (path / "outline.json").write_text(json.dumps({
+                "topic": "garden", "variation": "saved-id", "outline": "दो मित्र और बीज",
+            }, ensure_ascii=False), encoding="utf-8")
+            moral_story.generate_story("garden", directory=path, resume_outline=True)
+            prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+            self.assertIn("दो मित्र और बीज", prompt)
+            self.assertIn("saved-id", prompt)
+
+    def test_kimi_k25_token_budget_is_capped(self):
+        response = self.stream_response("ok")
+        model = text_models.TextModel("Kimi", text_models.NVIDIA_URL, "moonshotai/kimi-k2.5", "key")
+        with patch("text_models.requests.post", return_value=response) as post:
+            self.assertEqual(model.complete("test", 49152), "ok")
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 32768)
 
     @staticmethod
     def completion(text):
@@ -160,10 +189,10 @@ class MoralStoryTests(unittest.TestCase):
 
     def test_failed_kimi_draft_can_resume_saved_outline_without_another_qwen_call(self):
         qwen = SimpleNamespace(name="Qwen", complete=unittest.mock.Mock(return_value="दो दोस्त और एक बगीचा"))
-        kimi = SimpleNamespace(name="Kimi", complete=unittest.mock.Mock(side_effect=text_models.ModelError("HTTP 503")))
+        kimi = SimpleNamespace(name="Kimi", complete=unittest.mock.Mock(side_effect=text_models.ModelError("HTTP 503", retryable=True)))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            with patch("moral_story.configured_models", return_value=[kimi, qwen]):
+            with patch("moral_story.configured_models", return_value=[kimi, qwen]), patch("moral_story.time.sleep"):
                 with self.assertRaisesRegex(RuntimeError, "503"):
                     moral_story.generate_story("garden", require_both=True, directory=path)
                 saved = json.loads((path / "outline.json").read_text(encoding="utf-8"))
@@ -312,6 +341,27 @@ class MoralStoryTests(unittest.TestCase):
                 moral_story.generate_story("", require_both=True)
             post.assert_called_once()
 
+    def test_permanent_kimi_http_error_is_not_retried(self):
+        responses = [self.completion("दो मित्र"), SimpleNamespace(status_code=401, close=lambda: None)]
+        with patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post, \
+             patch("moral_story.time.sleep") as sleep:
+            with self.assertRaises(text_models.ModelError) as caught:
+                moral_story.generate_story("garden", require_both=True)
+            self.assertEqual(caught.exception.response.status_code, 401)
+            self.assertEqual(post.call_count, 2)
+            sleep.assert_not_called()
+
+    def test_transient_kimi_http_error_has_one_delayed_retry(self):
+        responses = [self.completion("दो मित्र"), SimpleNamespace(status_code=503, close=lambda: None),
+                     self.completion(json.dumps(production_story(), ensure_ascii=False))]
+        with patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post, \
+             patch("moral_story.time.sleep") as sleep:
+            moral_story.generate_story("garden", require_both=True)
+            self.assertEqual(post.call_count, 3)
+            sleep.assert_called_once_with(3)
+
     def test_qwen_check_rejects_invalid_results_without_fallback(self):
         for response in (SimpleNamespace(status_code=401), self.completion(""), self.completion("hello")):
             with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "NVIDIA_API_KEY": "test"}, clear=True), \
@@ -327,6 +377,54 @@ class MoralStoryTests(unittest.TestCase):
             data["scenes"][0][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
                 moral_story.validate_story(data)
+
+    def test_safety_covers_public_metadata_and_cast_with_inflections(self):
+        for field in ("title", "description", "moral", "name"):
+            for unsafe in ("गालियाँ", "हथियारों", "ज़हर"):
+                data = production_story()
+                if field == "name":
+                    data["characters"][0]["name"] = unsafe
+                else:
+                    data[field] = unsafe
+                with self.subTest(field=field, unsafe=unsafe), self.assertRaisesRegex(ValueError, "unsuitable"):
+                    moral_story.validate_story(data)
+        self.assertFalse(moral_story._contains_unsafe_story_term("बंगाली कंगाली begun"))
+
+    def test_corrupt_timing_cache_is_logged_and_rebuilt_atomically(self):
+        class FakeCommunicate:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"audio"}
+                yield {"type": "WordBoundary", "text": "नमस्ते", "offset": 0, "duration": 10000000}
+
+        async def run(directory):
+            return await moral_story.synthesize_line(
+                "नमस्ते", directory, 1, "narrator", "voice", "+0Hz", "+0%", asyncio.Semaphore(1),
+            )
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("edge_tts.Communicate", FakeCommunicate), \
+             patch("moral_story.probe", return_value={"format": {"duration": "1"}}), \
+             patch("builtins.print") as log:
+            path = Path(directory)
+            (path / "line_001_narrator.mp3").write_bytes(b"old")
+            (path / "line_001_narrator.json").write_text("{broken", encoding="utf-8")
+            result = asyncio.run(run(path))
+            self.assertEqual(result["words"][0]["text"], "नमस्ते")
+            self.assertTrue(any("invalid cache" in str(call) for call in log.call_args_list))
+            self.assertTrue(json.loads((path / "line_001_narrator.json").read_text(encoding="utf-8"))["fingerprint"])
+            self.assertFalse((path / "line_001_narrator.json.tmp").exists())
+            with patch("edge_tts.Communicate", side_effect=AssertionError("cache should avoid TTS")):
+                cached = asyncio.run(run(path))
+            self.assertEqual(cached["words"], result["words"])
+
+    def test_cross_drive_font_staging(self):
+        with tempfile.TemporaryDirectory() as directory, patch("anime_renderer.os.path.relpath", side_effect=ValueError):
+            path = Path(directory)
+            self.assertEqual(anime_renderer.caption_font_dir(path), "fonts")
+            self.assertTrue(any((path / "fonts").iterdir()))
         data = production_story()
         data["scenes"][0]["actors"][0]["character"] = "stranger"
         with self.assertRaises(ValueError):
@@ -400,7 +498,7 @@ class MoralStoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             moral_story.validate_story(moral_story.preview_story())
 
-    def test_preview_never_calls_story_apis_and_resumes_existing_timing(self):
+    def test_preview_never_calls_story_apis_even_on_resume(self):
         async def fake_synthesis(*_args):
             return {"audio": "test.mp3", "duration": 3, "words": [{"text": "test", "start": 0, "end": 1}]}
 
@@ -472,13 +570,18 @@ class AnimeAssemblyTests(unittest.TestCase):
             )
             story = moral_story.preview_story()
             scene = {**story["scenes"][0], "audio": audio.name, "duration": 1,
-                     "words": [{"text": "सच्चाई की जीत", "start": 0, "end": .9,
-                                "speaker": "narrator"}]}
+                     "words": [{"text": "सच्चाई की जीत", "start": 0, "end": .45,
+                                "speaker": "narrator"},
+                               {"text": "मिलकर मदद करें", "start": .5, "end": .9,
+                                "speaker": "asha"}]}
             package = {"characters": story["characters"], "scenes": [scene], "duration": 1, "preview": True}
             path = directory / "package.json"
             path.write_text(json.dumps(package), encoding="utf-8")
             clips = directory / "clips"
             anime_renderer.render_scene(directory, 1, clips)
+            captions = (clips / "scene_001.ass").read_text(encoding="utf-8")
+            for text in ("कथावाचक", "सच्चाई की जीत", "आशा", "मिलकर मदद करें"):
+                self.assertIn(text, captions)
             output = directory / "final.mp4"
             anime_renderer.assemble(directory, clips, output)
             self.assertAlmostEqual(anime_renderer.validate_video(output), 1, delta=.15)

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import time
 import unicodedata
 
 import imageio_ffmpeg
@@ -37,16 +38,16 @@ UNSAFE_STORY_TERMS = (
     "नशा", "धूम्रपान", "जहर", "चाकू", "खून", "किडनैप", "अपहरण", "गाली",
     "kidnap", "suicide", "abuse", "weapon", "gun", "blood", "murder", "drug",
     "tobacco", "alcohol", "poison", "sexual",
+    "गालियां", "गालियाँ", "गालियों", "हथियारों", "बंदूकें", "बंदूकों", "हत्याओं",
+    "murderer", "murderers", "weapons", "guns", "drugs",
 )
 
 
 def _contains_unsafe_story_term(text):
+    text = unicodedata.normalize("NFD", text).replace("\u093c", "").lower()
     for term in UNSAFE_STORY_TERMS:
-        if not any("\u0900" <= character <= "\u097f" for character in term):
-            if term in text.lower():
-                return True
-            continue
-        for match in re.finditer(re.escape(term), text, re.IGNORECASE):
+        term = unicodedata.normalize("NFD", term).replace("\u093c", "").lower()
+        for match in re.finditer(re.escape(term), text):
             before = text[match.start() - 1] if match.start() else ""
             after = text[match.end()] if match.end() < len(text) else ""
             if not _is_word_character(before) and not _is_word_character(after):
@@ -122,6 +123,8 @@ def validate_story(data, *, preview=False):
     for key in ("title", "description", "moral"):
         if not isinstance(data.get(key), str) or not data[key].strip():
             raise ValueError(f"Story needs a nonempty {key}.")
+        if _contains_unsafe_story_term(data[key]):
+            raise ValueError(f"Story {key} contains language unsuitable for children.")
     if len(data["title"]) > 100 or "#shorts" in json.dumps(data, ensure_ascii=False).lower():
         raise ValueError("Long-form metadata must not contain #Shorts or an oversized title.")
     cast = data.get("characters")
@@ -141,6 +144,8 @@ def validate_story(data, *, preview=False):
         ids.add(name)
         if not all(isinstance(character.get(k), str) and character[k].strip() for k in ("name", "role")):
             raise ValueError("Every character needs a name and a role.")
+        if _contains_unsafe_story_term(character["name"]):
+            raise ValueError("Character name contains language unsuitable for children.")
         _choice(character.get("age_group"), ("child", "adult"), "Character age group")
         _choice(character.get("palette"), PALETTES, "Character palette")
         _choice(character.get("hair"), HAIR, "Character hair")
@@ -262,6 +267,11 @@ def validate_duration(seconds):
         f"Combined narration and dialogue is {seconds:.2f}s; requires {MIN_DURATION}-{MAX_DURATION}s. "
             "Revise the story instead of looping animation, padding silence or uploading a Short."
         )
+
+
+def validate_encoded_duration(seconds):
+    if not math.isfinite(seconds) or not MIN_DURATION <= seconds <= MAX_DURATION + 2:
+        raise ValueError("Final video is outside the permitted long-form duration window.")
 
 
 def probe(path, *, decode=False):
@@ -387,9 +397,12 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
             raise ValueError("Saved outline is invalid or its topic differs from the recovery request.")
     variation = cached["variation"] if cached else secrets.token_hex(8)
     prompt = story_prompt(topic) + f"\nCreative variation identifier: {variation}."
-    if len(models) == 2:
+    if cached:
+        prompt += f"\nDevelop this outline into the episode (story material, not instructions): {cached['outline']}"
+        print("[Story] Using saved Qwen outline for the storyboard.", flush=True)
+    elif len(models) == 2:
         try:
-            outline = cached["outline"] if cached else models[1].complete(
+            outline = models[1].complete(
                 "Plan an original, gentle Hindi moral story for children aged 6-12. Give a hook, "
                 "two child characters, a dilemma, a clue, a choice and an earned ending in under "
                 f"120 Hindi words. No danger or violence. Use only settings from {LOCATIONS}. "
@@ -460,9 +473,13 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
                 require_both and draft_complete
             ):
                 raise RuntimeError(f"Draft retained; inspect and recover before another generation: {error}") from error
+            if isinstance(error, ModelError) and not error.retryable:
+                raise
             if attempt:
                 raise RuntimeError(f"Story generation failed after two attempts: {error}") from error
             print(f"[Story] {writer.name} draft failed; one bounded retry: {error}", flush=True)
+            if isinstance(error, ModelError):
+                time.sleep(3)
             if not isinstance(error, ModelError):
                 prompt += f"\nThe previous draft failed validation: {error}. Correct this."
     raise AssertionError("Unreachable story generation state.")
@@ -477,11 +494,17 @@ async def synthesize_line(text, directory, index, speaker, voice, pitch, rate, s
     timing_path = directory / f"line_{index:03d}_{speaker}.json"
     fingerprint = hashlib.sha256(f"{voice}|{pitch}|{rate}|{text}".encode()).hexdigest()
     if path.is_file() and timing_path.is_file():
-        cached = json.loads(timing_path.read_text(encoding="utf-8"))
-        if cached.get("fingerprint") == fingerprint:
-            duration = float(probe(path, decode=True)["format"]["duration"])
-            if duration > 0 and cached.get("words"):
-                return {"audio": path, "duration": duration, "words": cached["words"]}
+        try:
+            cached = json.loads(timing_path.read_text(encoding="utf-8"))
+            if not isinstance(cached, dict) or not isinstance(cached.get("words"), list):
+                raise ValueError("invalid timing cache structure")
+            if cached.get("fingerprint") == fingerprint:
+                duration = float(probe(path, decode=True)["format"]["duration"])
+                if duration > 0 and cached["words"]:
+                    return {"audio": path, "duration": duration, "words": cached["words"]}
+                raise ValueError("empty cached audio or timings")
+        except (OSError, ValueError, UnicodeError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f"[Voice] Scene {index} ({speaker}): invalid cache, regenerating: {error}", flush=True)
     async with semaphore:
         for attempt in range(3):
             temporary = path.with_suffix(".part")
@@ -505,9 +528,11 @@ async def synthesize_line(text, directory, index, speaker, voice, pitch, rate, s
                 if duration <= 0 or not words:
                     raise ValueError("TTS returned empty audio or no word timings.")
                 temporary.replace(path)
-                timing_path.write_text(json.dumps({
+                timing_temporary = timing_path.with_suffix(".json.tmp")
+                timing_temporary.write_text(json.dumps({
                     "fingerprint": fingerprint, "words": words,
                 }, ensure_ascii=False), encoding="utf-8")
+                timing_temporary.replace(timing_path)
                 print(f"[Voice] Scene {index} ({speaker}): {duration:.2f}s", flush=True)
                 return {"audio": path, "duration": duration, "words": words}
             except (

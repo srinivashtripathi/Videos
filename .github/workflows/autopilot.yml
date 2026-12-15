@@ -93,6 +93,10 @@ jobs:
           path: moral_package
           run-id: ${{ inputs.recovery_run_id }}
           github-token: ${{ github.token }}
+      - name: Persist episode identity
+        env:
+          RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
+        run: python episode_identity.py initialize
       - name: Prepare Qwen outline, Kimi storyboard and timed Hindi narration
         env:
           QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
@@ -213,6 +217,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -238,6 +243,12 @@ jobs:
           path: final_moral_story.mp4
           if-no-files-found: error
           retention-days: 3
+      - name: Reject a recorded prior publication
+        id: episode
+        if: ${{ needs.prepare.outputs.preview != 'true' && (github.event_name == 'schedule' || inputs.publish) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python episode_identity.py check
       - name: Publish moral story publicly
         if: ${{ needs.prepare.outputs.preview != 'true' && (github.event_name == 'schedule' || inputs.publish) }}
         env:
@@ -246,10 +257,10 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json --made-for-kids
       - name: Save YouTube upload receipt
-        if: always()
+        if: ${{ always() && steps.episode.outputs.episode_id != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: youtube-upload-receipt
+          name: youtube-publication-${{ steps.episode.outputs.episode_id }}
           path: final_moral_story.upload.json
           if-no-files-found: ignore
           retention-days: 90

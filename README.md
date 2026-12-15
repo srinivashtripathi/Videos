@@ -104,4 +104,6 @@ For the new pipeline, save the `anime-moral-story` final artifact and `moral-pac
 
 After this workflow is available on the default branch, **Publish verified moral story** can publish an unuploaded successful production run by ID without regenerating it. It requires explicit confirmation, checks existing receipts, validates the saved episode and retains a publication receipt. Check YouTube and the source logs first; receipt checks cannot rule out every uncertain upload.
 
+New packages carry a stable episode ID across recovery runs. Both publication workflows share a concurrency group and reject any recorded receipt for that ID. Older packages without that identity can still be recovered without publishing, but automatic publication is blocked because their prior uploads cannot be reliably deduplicated. YouTube outcomes without a returned video ID remain uncertain and require a channel check.
+
 **Publish saved render** remains a **legacy Blender/Shorts recovery workflow**, not the new moral-story renderer. `engine.py`, `render_plan.py` and the Blender asset tools likewise retain their legacy behavior for existing packages; production now uses `moral_story.py` and `anime_renderer.py`. Old YouTube uploads are not modified or deleted.

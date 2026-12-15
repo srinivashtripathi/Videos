@@ -7,12 +7,13 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
 from PIL import Image, ImageDraw, ImageOps
 
-from moral_story import FFMPEG, MIN_DURATION, MAX_DURATION, probe
+from moral_story import FFMPEG, probe, validate_encoded_duration
 
 SIZE = (1280, 720)
 FPS = 12
@@ -33,6 +34,15 @@ LOCATION_SKIES = {
     "field": ((250, 191, 102), (237, 226, 150)),
 }
 HAIR_COLORS = {"teal": "#30334c", "saffron": "#68443a", "indigo": "#302d5d", "rose": "#753953"}
+
+
+def caption_font_dir(output):
+    source = Path(__file__).parent / "assets" / "fonts"
+    try:
+        return os.path.relpath(source, output.resolve()).replace("\\", "/")
+    except ValueError:
+        shutil.copytree(source, output / "fonts", dirs_exist_ok=True)
+        return "fonts"
 
 
 def background(scene):
@@ -421,9 +431,7 @@ def render_scene(directory, index, output, art_dir=None):
     base = None if camera else background(scene)
     log_path = output / f"scene_{index:03d}.log"
     # cwd makes the ASS filename portable, including on Windows.
-    font_dir = os.path.relpath(
-        Path(__file__).parent / "assets" / "fonts", output.resolve(),
-    ).replace("\\", "/")
+    font_dir = caption_font_dir(output)
     command = [
         FFMPEG, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
         "-s", "1280x720", "-r", str(FPS), "-i", "-",
@@ -491,8 +499,8 @@ def assemble(directory, clips, target):
         check=True, capture_output=True, timeout=180,
     )
     duration = validate_video(target, package["duration"], tolerance=2)
-    if not package["preview"] and not MIN_DURATION <= duration <= MAX_DURATION+2:
-        raise ValueError("Final video is outside the required long-form duration window; upload blocked.")
+    if not package["preview"]:
+        validate_encoded_duration(duration)
     print(f"[Anime] Final episode: {duration:.2f}s, {target}", flush=True)
 
 

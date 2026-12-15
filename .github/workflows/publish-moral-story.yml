@@ -19,7 +19,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-moral-story-${{ inputs.source_run_id }}
+  group: anime-moral-production
   cancel-in-progress: false
 
 jobs:
@@ -87,6 +87,11 @@ jobs:
           github-token: ${{ github.token }}
       - name: Install validation and upload dependencies
         run: pip install -r requirements-moral.txt
+      - name: Reject an episode already published from any recovery run
+        id: episode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python episode_identity.py check
       - name: Verify the saved full-length MP4 before uploading
         run: |
           python - <<'PY'
@@ -94,7 +99,7 @@ jobs:
           from pathlib import Path
           import subprocess
 
-          from moral_story import FFMPEG, probe, validate_duration
+          from moral_story import FFMPEG, probe, validate_duration, validate_encoded_duration
 
           package = json.loads(Path("moral_package/package.json").read_text(encoding="utf-8"))
           if package.get("preview") is not False or len(package["scenes"]) != 32:
@@ -103,7 +108,7 @@ jobs:
           video = Path("saved_episode/final_moral_story.mp4")
           data = probe(video)
           duration = float(data["format"]["duration"])
-          validate_duration(duration)
+          validate_encoded_duration(duration)
           streams = data["streams"]
           videos = [stream for stream in streams if stream["codec_type"] == "video"]
           if len(videos) != 1 or (videos[0]["width"], videos[0]["height"]) != (1280, 720):
@@ -129,10 +134,10 @@ jobs:
             --metadata moral_package/video_meta.json \
             --made-for-kids
       - name: Retain upload receipt even if public visibility verification fails
-        if: always()
+        if: ${{ always() && steps.episode.outputs.episode_id != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: youtube-publication-${{ inputs.source_run_id }}
+          name: youtube-publication-${{ steps.episode.outputs.episode_id }}
           path: saved_episode/*.upload.json
           if-no-files-found: ignore
           retention-days: 90
