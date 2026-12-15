@@ -34,7 +34,7 @@ Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a r
 - **frames_per_chunk**: defaults to 12 (one second at 12 fps); choose fewer frames on slower runners. Values 1-60 are supported, subject to GitHub's 256-job matrix limit. Jobs beyond the concurrency limit queue normally.
 - **smoke_test**: enable this to render a deterministic 36-frame, three-second sample with pulsed test audio, then assemble it into an artifact. This mode makes **no Claude or Edge TTS calls and never uploads to YouTube**. It exercises the same assets, frame worker, denoiser, frame validation, encoding and assembly path.
 
-Frame packages, chunks and the final video have one-day artifact retention. Matrix rendering reduces elapsed time, not total CPU usage; check your plan's Actions minutes, storage and concurrent-job limits before a full run.
+Jobs use the pinned Ubuntu 24.04 runner image rather than the moving `ubuntu-latest` target. System installs omit recommended extras and have bounded retries/time limits; LaTeX is installed only where formula rendering needs it, not in frame workers, smoke tests or assembly. Frame packages, chunks and the final video have one-day artifact retention. Matrix rendering reduces elapsed time, not total CPU usage; check your plan's Actions minutes, storage and concurrent-job limits before a full run.
 
 ## Local rendering
 

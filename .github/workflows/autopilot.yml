@@ -18,7 +18,7 @@ on:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
@@ -39,11 +39,20 @@ jobs:
           python-version: '3.11'
 
       - name: Install scene preparation dependencies
+        timeout-minutes: 12
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick \
-            libcairo2-dev libpango1.0-dev pkg-config python3-dev \
-            texlive-latex-extra texlive-fonts-recommended dvisvgm fonts-noto-core
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            install -y --no-install-recommends ffmpeg imagemagick \
+            libcairo2-dev libpango1.0-dev pkg-config python3-dev fonts-noto-core
+
+      - name: Install Manim LaTeX toolchain
+        if: ${{ !inputs.smoke_test }}
+        timeout-minutes: 12
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            install -y --no-install-recommends \
+            texlive-latex-extra texlive-fonts-recommended dvisvgm
 
       - name: Cache official Blender 4.5.0
         id: cache-blender
@@ -115,7 +124,7 @@ jobs:
 
   render-scenes:
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -185,7 +194,7 @@ jobs:
 
   stitch-and-publish:
     needs: [prepare, render-scenes]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -197,11 +206,12 @@ jobs:
           python-version: '3.11'
 
       - name: Install assembly dependencies
+        timeout-minutes: 12
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick libcairo2-dev libpango1.0-dev \
-            pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
-            dvisvgm fonts-noto-core
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            install -y --no-install-recommends ffmpeg imagemagick \
+            libcairo2-dev libpango1.0-dev pkg-config python3-dev fonts-noto-core
           pip install -r requirements.txt
 
       - uses: actions/download-artifact@v4
