@@ -465,6 +465,26 @@ class MoralStoryTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "Actor action.*disk full"):
                 moral_story.validate_draft(invalid, object(), None)
 
+    def test_permanent_visual_repair_failure_preserves_status_and_stops(self):
+        invalid = production_story()
+        invalid["scenes"][0]["actors"][0]["action"] = "look"
+        failure = SimpleNamespace(status_code=401, close=lambda: None)
+        responses = [
+            self.completion("दो मित्र और एक बगीचा"),
+            self.stream_response(json.dumps(invalid, ensure_ascii=False)),
+            failure,
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post:
+            path = Path(directory)
+            with self.assertRaisesRegex(text_models.ModelError, "Actor action.*HTTP 401") as caught:
+                moral_story.generate_story("garden", require_both=True, directory=path)
+            self.assertIs(caught.exception.response, failure)
+            self.assertFalse(caught.exception.retryable)
+            self.assertTrue((path / "kimi-draft-001.json").is_file())
+            self.assertEqual(post.call_count, 3)
+
     def test_interrupted_rewrite_blocks_recovery_of_older_complete_draft(self):
         invalid = production_story()
         for scene in invalid["scenes"]:

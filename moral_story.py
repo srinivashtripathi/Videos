@@ -403,7 +403,12 @@ def validate_draft(story, editor, directory):
             raise OSError(
                 f"{validation_error} Visual enum repair failed: {repair_error}"
             ) from repair_error
-        except (ModelError, ValueError, TypeError, AttributeError, KeyError) as repair_error:
+        except ModelError as repair_error:
+            raise ModelError(
+                f"{validation_error} Visual enum repair failed: {repair_error}",
+                response=repair_error.response, retryable=repair_error.retryable,
+            ) from repair_error
+        except (ValueError, TypeError, AttributeError, KeyError) as repair_error:
             raise ValueError(
                 f"{validation_error} Visual enum repair failed: {repair_error}"
             ) from repair_error
