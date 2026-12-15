@@ -27,6 +27,10 @@ Add these under **Settings → Secrets and variables → Actions**:
 
 No NVIDIA, Kimi, FLUX, Wan, fal.ai, or ComfyUI secret is used by this pipeline. Topic discovery uses public feeds; narration uses Edge TTS.
 
+### Checking an optional Gemini key
+
+Set the optional `GEMINI_API_KEY` secret, then run **Actions → Check Gemini API → Run workflow**. This makes one small text-generation request, without Claude, Blender, or YouTube uploads. The model defaults to `gemini-3.5-flash-lite`; override it with the `GEMINI_MODEL` repository variable if needed. A configured secret alone does not prove that the key has API access or generation quota. This diagnostic does not switch the production script writer from Claude to Gemini.
+
 ## Running the workflow
 
 Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a run. Normal runs upload publicly. No scheduled executions are configured.
