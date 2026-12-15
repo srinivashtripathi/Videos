@@ -44,6 +44,28 @@ def production_story():
 
 
 class MoralStoryTests(unittest.TestCase):
+    def test_probe_limits_metadata_scan_and_keeps_full_decode_available(self):
+        stderr = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'sample.mp4':\n"
+            "  Duration: 00:00:02.00, start: 0.000000, bitrate: 128 kb/s\n"
+            "  Stream #0:0: Video: h264, 1280x720\n"
+            "  Stream #0:1: Audio: aac, 48000 Hz\n"
+        )
+        response = SimpleNamespace(
+            returncode=0, args=["ffmpeg"], stdout="", stderr=stderr,
+        )
+        with patch("moral_story.subprocess.run", return_value=response) as run:
+            metadata = moral_story.probe("sample.mp4")
+            metadata_command = run.call_args.args[0]
+            audio = moral_story.probe("sample.mp4", decode=True)
+            audio_command = run.call_args.args[0]
+
+        self.assertEqual(metadata["format"]["duration"], "2.0")
+        self.assertEqual(len(metadata["streams"]), 2)
+        self.assertEqual(metadata_command[-5:], ["-t", "0", "-f", "null", "-"])
+        self.assertEqual(audio, metadata)
+        self.assertNotIn("-t", audio_command)
+
     def test_long_form_story_accepts_consistent_cast_and_varied_scenes(self):
         data = production_story()
         self.assertIs(moral_story.validate_story(data), data)
@@ -204,6 +226,52 @@ class MoralStoryTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "visual direction"):
             moral_story.validate_story(data)
+
+    def test_unsafe_hindi_terms_match_words_not_substrings(self):
+        data = production_story()
+        data["scenes"][0]["narration"] = data["scenes"][0]["narration"].replace("सच्चाई", "बंगाली")
+        data["scenes"][1]["dialogue"][0]["text"] = (
+            data["scenes"][1]["dialogue"][0]["text"].replace("सही", "कंगाली")
+        )
+        self.assertIs(moral_story.validate_story(data), data)
+        self.assertFalse(moral_story._contains_unsafe_story_term("गाली\u093e"))
+        self.assertTrue(moral_story._contains_unsafe_story_term("murderer"))
+        self.assertTrue(moral_story._contains_unsafe_story_term("weapons"))
+
+        for field in ("narration", "dialogue"):
+            data = production_story()
+            if field == "narration":
+                data["scenes"][0]["narration"] = data["scenes"][0]["narration"].replace("सच्चाई", "गाली।")
+            else:
+                data["scenes"][0]["dialogue"][0]["text"] = (
+                    data["scenes"][0]["dialogue"][0]["text"].replace("सही", "गाली।")
+                )
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "language unsuitable"):
+                moral_story.validate_story(data)
+
+    def test_missing_speakers_are_named_in_validation_and_rewrite_feedback(self):
+        invalid_story = production_story()
+        for scene in invalid_story["scenes"]:
+            scene["dialogue"][0]["character"] = "asha"
+            scene["actors"][0]["character"] = "asha"
+        with self.assertRaisesRegex(ValueError, "missing dialogue for: dev"):
+            moral_story.validate_story(invalid_story)
+        self.assertIn("every character must speak in at least one scene", moral_story.story_prompt())
+
+        valid_story = production_story()
+        responses = [
+            self.completion(json.dumps(invalid_story, ensure_ascii=False)),
+            self.completion(json.dumps(valid_story, ensure_ascii=False)),
+        ]
+        with (
+            patch.dict(os.environ, {"NVIDIA_API_KEY": "test-key"}, clear=True),
+            patch("text_models.requests.post", side_effect=responses) as post,
+        ):
+            story = moral_story.generate_story("A gentle teamwork story")
+        self.assertEqual(len(story["scenes"]), 32)
+        retry_prompt = post.call_args_list[1].kwargs["json"]["messages"][0]["content"]
+        self.assertIn("missing dialogue for: dev", retry_prompt)
+        self.assertIn("every character must speak at least once", retry_prompt)
 
     def test_short_metadata_and_short_production_scripts_are_rejected(self):
         data = production_story()

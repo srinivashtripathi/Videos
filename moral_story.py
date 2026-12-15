@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import unicodedata
 
 import imageio_ffmpeg
 from text_models import ModelError, configured_models
@@ -36,6 +37,26 @@ UNSAFE_STORY_TERMS = (
     "kidnap", "suicide", "abuse", "weapon", "gun", "blood", "murder", "drug",
     "tobacco", "alcohol", "poison", "sexual",
 )
+
+
+def _contains_unsafe_story_term(text):
+    for term in UNSAFE_STORY_TERMS:
+        if not any("\u0900" <= character <= "\u097f" for character in term):
+            if term in text.lower():
+                return True
+            continue
+        for match in re.finditer(re.escape(term), text, re.IGNORECASE):
+            before = text[match.start() - 1] if match.start() else ""
+            after = text[match.end()] if match.end() < len(text) else ""
+            if not _is_word_character(before) and not _is_word_character(after):
+                return True
+    return False
+
+
+def _is_word_character(character):
+    return bool(character) and (
+        character == "_" or unicodedata.category(character)[0] in {"L", "M", "N"}
+    )
 
 
 def story_prompt(topic=""):
@@ -85,6 +106,7 @@ Use prop 'none' when nothing is held; first actor holds other props. For 'offer'
 two actors, the prop visibly passes from the first to the second. Don't narrate
 unsupported fights, crowds, detailed machinery, transformations or animal protagonists.
 The dialogue character must be one of that scene's visible actors.
+Across the full story, every character must speak in at least one scene.
 Use a different original dilemma on each request; don't retell famous fables."""
 
 
@@ -153,7 +175,7 @@ def validate_story(data, *, preview=False):
         text = line.get("text")
         if not isinstance(text, str) or not re.search(r"[\u0900-\u097f]", text):
             raise ValueError(f"Scene {index} dialogue needs Hindi text.")
-        if any(term in text.lower() for term in UNSAFE_STORY_TERMS):
+        if _contains_unsafe_story_term(text):
             raise ValueError(f"Scene {index} dialogue contains language unsuitable for children.")
         count = len(narration.split()) + len(text.split())
         if not preview and not 20 <= count <= 45:
@@ -168,7 +190,7 @@ def validate_story(data, *, preview=False):
             raise ValueError(f"Scene {index} repeats spoken dialogue.")
         dialogue_lines.add(normalized_dialogue)
         speakers.add(speaker)
-        if any(term in narration.lower() for term in UNSAFE_STORY_TERMS):
+        if _contains_unsafe_story_term(narration):
             raise ValueError(f"Scene {index} contains language unsuitable for the children's-story channel.")
         beat = scene.get("story_beat")
         _choice(beat, STORY_BEATS, f"Scene {index} story beat")
@@ -205,16 +227,31 @@ def validate_story(data, *, preview=False):
             raise ValueError(f"Scene {index} repeats the preceding visual direction.")
         previous = direction
         locations.add(scene["location"])
-    if not preview and (
-        not 900 <= words <= 1100 or len(locations) < 3 or len(actions) < 4
-        or seen_beats != set(STORY_BEATS) or beat_order != sorted(beat_order)
-        or scenes[0]["story_beat"] != "hook" or scenes[-1]["story_beat"] != "moral"
-        or speakers != ids
-    ):
-        raise ValueError(
-            "Story needs 900-1100 unique spoken words, ordered story beats, "
-            "3 locations and 4 actions; got " + str(words) + " words."
-        )
+    if not preview:
+        failures = []
+        if not 900 <= words <= 1100:
+            failures.append(f"spoken-word count must be 900-1100 (got {words})")
+        if len(locations) < 3:
+            failures.append(f"needs at least 3 locations (got {len(locations)})")
+        if len(actions) < 4:
+            failures.append(f"needs at least 4 distinct actions (got {len(actions)})")
+        missing_beats = set(STORY_BEATS) - seen_beats
+        if missing_beats:
+            failures.append("missing story beats: " + ", ".join(sorted(missing_beats)))
+        if beat_order != sorted(beat_order):
+            failures.append("story beats must stay in the required order")
+        if scenes[0]["story_beat"] != "hook":
+            failures.append("the first scene must use the hook beat")
+        if scenes[-1]["story_beat"] != "moral":
+            failures.append("the last scene must use the moral beat")
+        missing_speakers = ids - speakers
+        if missing_speakers:
+            failures.append(
+                "every character must speak at least once; missing dialogue for: "
+                + ", ".join(sorted(missing_speakers))
+            )
+        if failures:
+            raise ValueError("Story contract failed: " + "; ".join(failures) + ".")
     return data
 
 
@@ -226,9 +263,14 @@ def validate_duration(seconds):
         )
 
 
-def probe(path):
+def probe(path, *, decode=False):
+    """Read media metadata, optionally decoding the full input to validate it."""
+    command = [FFMPEG, "-hide_banner", "-i", str(path)]
+    if not decode:
+        command.extend(["-t", "0"])
+    command.extend(["-f", "null", "-"])
     result = subprocess.run(
-        [FFMPEG, "-hide_banner", "-i", str(path), "-f", "null", "-"],
+        command,
         capture_output=True, text=True, timeout=60,
     )
     if result.returncode:
@@ -318,7 +360,7 @@ async def synthesize_line(text, directory, index, speaker, voice, pitch, rate, s
     if path.is_file() and timing_path.is_file():
         cached = json.loads(timing_path.read_text(encoding="utf-8"))
         if cached.get("fingerprint") == fingerprint:
-            duration = float(probe(path)["format"]["duration"])
+            duration = float(probe(path, decode=True)["format"]["duration"])
             if duration > 0 and cached.get("words"):
                 return {"audio": path, "duration": duration, "words": cached["words"]}
     async with semaphore:
@@ -340,7 +382,7 @@ async def synthesize_line(text, directory, index, speaker, voice, pitch, rate, s
                                     "text": chunk["text"], "start": chunk["offset"] / 10_000_000,
                                     "end": (chunk["offset"] + chunk["duration"]) / 10_000_000,
                                 })
-                duration = float(probe(temporary)["format"]["duration"])
+                duration = float(probe(temporary, decode=True)["format"]["duration"])
                 if duration <= 0 or not words:
                     raise ValueError("TTS returned empty audio or no word timings.")
                 temporary.replace(path)
@@ -393,7 +435,7 @@ async def synthesize(scene, directory, index, cast, semaphore):
             "speaker": speaker,
         } for word in track["words"])
         offset += track["duration"]
-    duration = float(probe(audio_path)["format"]["duration"])
+    duration = float(probe(audio_path, decode=True)["format"]["duration"])
     concat_path.unlink(missing_ok=True)
     if duration <= 0 or not words:
         raise ValueError(f"Scene {index} has empty audio or no word timings.")
