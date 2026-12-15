@@ -22,6 +22,10 @@ class ModelError(RuntimeError):
         self.retryable = retryable
 
 
+class TruncatedModelError(ModelError):
+    """A provider confirmed that its output reached the token limit."""
+
+
 def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
     content = []
     finish_reason = None
@@ -74,7 +78,7 @@ def read_kimi_stream(response, label, max_tokens, deadline, on_fragment=None):
     if event and not done:
         consume(event)
     if finish_reason in ("length", "max_tokens"):
-        raise ModelError(f"{label}: truncated at {max_tokens} tokens", retryable=True)
+        raise TruncatedModelError(f"{label}: truncated at {max_tokens} tokens", retryable=True)
     if not done or finish_reason != "stop":
         raise ModelError(f"{label}: incomplete stream")
     result = "".join(content).strip()
@@ -135,7 +139,7 @@ class TextModel:
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") in ("length", "max_tokens"):
-                raise ModelError(f"{label}: truncated at {payload['max_tokens']} tokens", retryable=True)
+                raise TruncatedModelError(f"{label}: truncated at {payload['max_tokens']} tokens", retryable=True)
             content = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise ModelError(f"{label}: malformed chat completion") from None

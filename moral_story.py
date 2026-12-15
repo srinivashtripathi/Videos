@@ -14,7 +14,7 @@ import time
 import unicodedata
 
 import imageio_ffmpeg
-from text_models import ModelError, configured_models
+from text_models import ModelError, TruncatedModelError, configured_models
 
 MIN_DURATION = 420
 MAX_DURATION = 480
@@ -391,6 +391,24 @@ def parse_story_draft(raw):
     return assign_voice_profiles(json.loads(cleaned))
 
 
+def validate_draft(story, editor, directory):
+    try:
+        return validate_story(story)
+    except ValueError as validation_error:
+        if editor is None:
+            raise
+        try:
+            return validate_story(repair_visual_enums(story, editor, directory))
+        except OSError as repair_error:
+            raise OSError(
+                f"{validation_error} Visual enum repair failed: {repair_error}"
+            ) from repair_error
+        except (ModelError, ValueError, TypeError, AttributeError, KeyError) as repair_error:
+            raise ValueError(
+                f"{validation_error} Visual enum repair failed: {repair_error}"
+            ) from repair_error
+
+
 def generate_story(topic, *, require_both=False, directory=None, resume_outline=False):
     models = configured_models()
     outline_path = directory / "outline.json" if directory is not None else None
@@ -432,27 +450,33 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
                 raise
             print(f"[Story] Outline unavailable; proceeding without it: {error}", flush=True)
             models = models[:1]
-    completed = sorted(directory.glob("kimi-draft-*.json")) if directory is not None and resume_outline else []
-    if completed:
-        raw = completed[-1].read_text(encoding="utf-8")
-        story = parse_story_draft(raw)
-        try:
-            return validate_story(story)
-        except ValueError:
-            if len(models) != 2:
-                raise
-            return validate_story(repair_visual_enums(story, models[1], directory))
-    if directory is not None and resume_outline and any(
-        path.stat().st_size for path in directory.glob("kimi-draft-*.partial")
-    ):
+    def draft_number(path):
+        match = re.fullmatch(r"kimi-draft-(\d+)", path.stem)
+        return int(match.group(1)) if match else -1
+
+    completed = (
+        sorted(directory.glob("kimi-draft-*.json"), key=draft_number)
+        if directory is not None and resume_outline else []
+    )
+    partials = (
+        sorted(
+            (path for path in directory.glob("kimi-draft-*.partial") if path.stat().st_size),
+            key=draft_number,
+        )
+        if directory is not None and resume_outline else []
+    )
+    if partials and (not completed or draft_number(partials[-1]) > draft_number(completed[-1])):
         raise RuntimeError(
             "A partial Kimi draft was retained; inspect and finish it as story.json before resuming. "
             "It cannot be treated as a completed response or regenerated automatically."
         )
+    if completed:
+        raw = completed[-1].read_text(encoding="utf-8")
+        story = parse_story_draft(raw)
+        return validate_draft(story, models[1] if len(models) == 2 else None, directory)
     for attempt, output_budget in enumerate((32768, 49152)):
         writer = models[0] if require_both or not attempt else models[-1]
         partial = None
-        draft_complete = False
         if directory is not None and writer.name == "Kimi":
             number = 1
             while (directory / f"kimi-draft-{number:03d}.partial").exists() or (directory / f"kimi-draft-{number:03d}.json").exists():
@@ -469,19 +493,14 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
                 partial.replace(partial.with_suffix(".json"))
             else:
                 raw = writer.complete(prompt, output_budget)
-            draft_complete = True
             story = parse_story_draft(raw)
-            try:
-                story = validate_story(story)
-            except ValueError:
-                if not require_both or len(models) != 2:
-                    raise
-                story = validate_story(repair_visual_enums(story, models[1], directory))
+            story = validate_draft(story, models[1] if require_both and len(models) == 2 else None, directory)
             print(f"[Story] Validated {writer.name} storyboard: {len(story['scenes'])} scenes.", flush=True)
             return story
         except (ModelError, ValueError, TypeError) as error:
-            if (partial is not None and partial.exists() and partial.stat().st_size) or (
-                require_both and draft_complete
+            if (
+                partial is not None and partial.exists() and partial.stat().st_size
+                and not isinstance(error, TruncatedModelError)
             ):
                 raise RuntimeError(f"Draft retained; inspect and recover before another generation: {error}") from error
             if isinstance(error, ModelError) and not error.retryable:

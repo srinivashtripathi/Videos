@@ -354,6 +354,147 @@ class MoralStoryTests(unittest.TestCase):
             moral_story.repair_visual_enums(data, editor, None)
         self.assertEqual(data["scenes"][0]["actors"][0]["action"], "look")
 
+    def test_production_token_limit_retains_partial_and_retries_once(self):
+        fragment = "अधूरी कहानी"
+        raw = json.dumps(production_story(), ensure_ascii=False)
+        responses = [
+            self.completion("दो मित्र और एक बगीचा"),
+            self.stream_response(fragment, "length"),
+            self.stream_response(raw),
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post, \
+             patch("moral_story.time.sleep"):
+            path = Path(directory)
+            story = moral_story.generate_story("garden", require_both=True, directory=path)
+            self.assertEqual(len(story["scenes"]), 32)
+            self.assertEqual((path / "kimi-draft-001.partial").read_text(encoding="utf-8"), fragment)
+            self.assertEqual((path / "kimi-draft-002.json").read_text(encoding="utf-8"), raw)
+            self.assertEqual([call.kwargs["json"]["max_tokens"] for call in post.call_args_list[1:]], [32768, 49152])
+            post.reset_mock()
+            moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+            post.assert_not_called()
+
+    def test_production_invalid_draft_retries_with_specific_feedback(self):
+        invalid = production_story()
+        for scene in invalid["scenes"]:
+            scene["dialogue"][0]["character"] = "asha"
+            scene["actors"][0]["character"] = "asha"
+        invalid_raw = json.dumps(invalid, ensure_ascii=False)
+        valid_raw = json.dumps(production_story(), ensure_ascii=False)
+        responses = [
+            self.completion("दो मित्र और एक बगीचा"),
+            self.stream_response(invalid_raw),
+            self.stream_response(valid_raw),
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post:
+            path = Path(directory)
+            moral_story.generate_story("garden", require_both=True, directory=path)
+            self.assertEqual((path / "kimi-draft-001.json").read_text(encoding="utf-8"), invalid_raw)
+            self.assertEqual((path / "kimi-draft-002.json").read_text(encoding="utf-8"), valid_raw)
+            prompt = post.call_args_list[2].kwargs["json"]["messages"][0]["content"]
+            self.assertIn("missing dialogue for: dev", prompt)
+            self.assertEqual(post.call_count, 3)
+
+    def test_production_two_token_limits_keep_both_partials_and_stop(self):
+        responses = [
+            self.completion("दो मित्र और एक बगीचा"),
+            self.stream_response("पहली अधूरी कहानी", "length"),
+            self.stream_response("दूसरी अधूरी कहानी", "length"),
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post, \
+             patch("moral_story.time.sleep"):
+            path = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "after two attempts"):
+                moral_story.generate_story("garden", require_both=True, directory=path)
+            self.assertEqual((path / "kimi-draft-001.partial").read_text(encoding="utf-8"), "पहली अधूरी कहानी")
+            self.assertEqual((path / "kimi-draft-002.partial").read_text(encoding="utf-8"), "दूसरी अधूरी कहानी")
+            with self.assertRaisesRegex(RuntimeError, "partial Kimi draft"):
+                moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+            self.assertEqual(post.call_count, 3)
+
+    def test_saved_draft_reports_original_validation_and_visual_repair_errors(self):
+        invalid = production_story()
+        invalid["scenes"][0]["actors"][0]["action"] = "look"
+        responses = [
+            self.completion("दो मित्र और एक बगीचा"),
+            self.stream_response(json.dumps(invalid, ensure_ascii=False)),
+            self.completion("[]"),
+            self.stream_response(json.dumps(invalid, ensure_ascii=False)),
+            self.completion("[]"),
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post:
+            path = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "Actor action.*Visual enum repair failed"):
+                moral_story.generate_story("garden", require_both=True, directory=path)
+            self.assertEqual(post.call_count, 5)
+            post.reset_mock(side_effect=True)
+            post.return_value = self.completion("[]")
+            with self.assertRaisesRegex(ValueError, "Actor action.*Visual enum repair failed"):
+                moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+            post.assert_called_once()
+
+    def test_saved_draft_reports_missing_speaker_when_no_visual_repair_exists(self):
+        invalid = production_story()
+        for scene in invalid["scenes"]:
+            scene["dialogue"][0]["character"] = "asha"
+            scene["actors"][0]["character"] = "asha"
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post") as post:
+            path = Path(directory)
+            (path / "outline.json").write_text(json.dumps({
+                "topic": "garden", "variation": "saved-id", "outline": "दो मित्र",
+            }), encoding="utf-8")
+            (path / "kimi-draft-001.json").write_text(json.dumps(invalid), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing dialogue for: dev.*No bounded visual enum repair"):
+                moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+            post.assert_not_called()
+
+    def test_visual_repair_io_failure_preserves_validation_error(self):
+        invalid = production_story()
+        invalid["scenes"][0]["actors"][0]["action"] = "look"
+        with patch("moral_story.repair_visual_enums", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "Actor action.*disk full"):
+                moral_story.validate_draft(invalid, object(), None)
+
+    def test_interrupted_rewrite_blocks_recovery_of_older_complete_draft(self):
+        invalid = production_story()
+        for scene in invalid["scenes"]:
+            scene["dialogue"][0]["character"] = "asha"
+            scene["actors"][0]["character"] = "asha"
+        fragment = "अधूरी कहानी"
+        interrupted = SimpleNamespace(
+            status_code=200,
+            iter_lines=lambda **kwargs: iter([
+                "data: " + json.dumps({"choices": [{"delta": {"content": fragment}}]}), "",
+            ]),
+            close=lambda: None,
+        )
+        responses = [
+            self.completion("दो मित्र और एक बगीचा"),
+            self.stream_response(json.dumps(invalid, ensure_ascii=False)),
+            interrupted,
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", side_effect=responses) as post:
+            path = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "Draft retained"):
+                moral_story.generate_story("garden", require_both=True, directory=path)
+            self.assertTrue((path / "kimi-draft-001.json").is_file())
+            self.assertEqual((path / "kimi-draft-002.partial").read_text(encoding="utf-8"), fragment)
+            with self.assertRaisesRegex(RuntimeError, "partial Kimi draft"):
+                moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+            self.assertEqual(post.call_count, 3)
+
     def test_partial_kimi_stream_is_retained_without_paid_retry(self):
         fragment = "प्रारंभिक कहानी"
         response = SimpleNamespace(
