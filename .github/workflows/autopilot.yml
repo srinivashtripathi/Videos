@@ -63,14 +63,8 @@ jobs:
 
       - name: Install official Blender 4.5.0
         if: steps.cache-blender.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ~/blender
-          curl --fail --location --retry 3 --retry-all-errors \
-            --connect-timeout 20 --max-time 300 \
-            https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz \
-            -o /tmp/blender.tar.xz
-          echo "1188b95cc12321c770b631939f7c25a096910b6f884a990bf9c0f62d52b38aec  /tmp/blender.tar.xz" | sha256sum --check
-          tar -xJf /tmp/blender.tar.xz --strip-components=1 -C ~/blender
+        timeout-minutes: 12
+        run: bash .github/scripts/install_blender.sh
 
       - name: Expose and verify Cycles CPU renderer
         run: |
@@ -125,7 +119,7 @@ jobs:
   render-scenes:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:
@@ -151,14 +145,8 @@ jobs:
 
       - name: Install official Blender 4.5.0
         if: steps.cache-blender.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ~/blender
-          curl --fail --location --retry 3 --retry-all-errors \
-            --connect-timeout 20 --max-time 300 \
-            https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz \
-            -o /tmp/blender.tar.xz
-          echo "1188b95cc12321c770b631939f7c25a096910b6f884a990bf9c0f62d52b38aec  /tmp/blender.tar.xz" | sha256sum --check
-          tar -xJf /tmp/blender.tar.xz --strip-components=1 -C ~/blender
+        timeout-minutes: 12
+        run: bash .github/scripts/install_blender.sh
 
       - name: Expose and verify Cycles CPU renderer
         run: |
