@@ -23,6 +23,7 @@ def arguments():
     parser.add_argument("--input-json", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--duration", type=int, default=5)
+    parser.add_argument("--build-only", action="store_true")
     values = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     return parser.parse_args(values)
 
@@ -131,7 +132,7 @@ def animate_rotation(obj, end_frame, axis=2, turns=1):
 
 
 def stop_motion_frames(end_frame):
-    frames = list(range(1, end_frame + 1, 2))
+    frames = list(range(1, end_frame + 1))
     if frames[-1] != end_frame:
         frames.append(end_frame)
     return frames
@@ -193,13 +194,13 @@ def add_polyline(name, points, mat, thickness=0.025):
     return obj
 
 
-def add_area_light(name, location, target, color, energy, size):
+def add_area_light(name, location, target, color, energy, size, use_shadow=True):
     light_data = bpy.data.lights.new(name=name, type="AREA")
     light_data.energy = energy
     light_data.shape = "DISK"
     light_data.size = size
     light_data.color = color
-    light_data.use_shadow = True
+    light_data.use_shadow = use_shadow
     light = bpy.data.objects.new(name, light_data)
     bpy.context.collection.objects.link(light)
     light.location = location
@@ -210,8 +211,8 @@ def add_area_light(name, location, target, color, energy, size):
 
 def configure_render_engine(scene):
     requested = os.environ.get("BLENDER_RENDER_ENGINE", "EEVEE").strip().upper()
-    if requested not in {"EEVEE", "CYCLES"}:
-        raise ValueError("BLENDER_RENDER_ENGINE must be EEVEE or CYCLES.")
+    if requested not in {"EEVEE", "CYCLES", "WORKBENCH"}:
+        raise ValueError("BLENDER_RENDER_ENGINE must be EEVEE, CYCLES, or WORKBENCH.")
     available = {
         item.identifier
         for item in scene.render.bl_rna.properties["engine"].enum_items
@@ -225,6 +226,26 @@ def configure_render_engine(scene):
         scene.cycles.use_denoising = True
         return "Cycles CPU"
 
+    if requested == "WORKBENCH":
+        if "BLENDER_WORKBENCH" not in available:
+            raise RuntimeError("This Blender build does not provide the Workbench engine.")
+        scene.render.engine = "BLENDER_WORKBENCH"
+        shading = scene.display.shading
+        shading.light = "STUDIO"
+        shading.color_type = "MATERIAL"
+        shading.show_shadows = True
+        shading.show_cavity = True
+        shading.show_specular_highlight = True
+        shading.show_outline = True
+        shading.background_type = "WORLD"
+        if hasattr(shading, "cavity_type"):
+            shading.cavity_type = "BOTH"
+        if hasattr(shading, "curvature_ridge_factor"):
+            shading.curvature_ridge_factor = 1.25
+        if hasattr(shading, "curvature_valley_factor"):
+            shading.curvature_valley_factor = 1.0
+        return "Workbench"
+
     eevee_engine = next(
         (identifier for identifier in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE") if identifier in available),
         None,
@@ -235,13 +256,13 @@ def configure_render_engine(scene):
     if hasattr(scene, "eevee"):
         eevee = scene.eevee
         if hasattr(eevee, "taa_render_samples"):
-            eevee.taa_render_samples = 32
+            eevee.taa_render_samples = 8
         if hasattr(eevee, "taa_samples"):
-            eevee.taa_samples = 16
+            eevee.taa_samples = 8
         if hasattr(eevee, "use_raytracing"):
-            eevee.use_raytracing = True
+            eevee.use_raytracing = False
         if hasattr(eevee, "use_fast_gi"):
-            eevee.use_fast_gi = True
+            eevee.use_fast_gi = False
     return "Eevee"
 
 
@@ -294,6 +315,62 @@ def add_spacetime_grid(mat):
         add_polyline(f"Spacetime grid z {fixed_z}", points, mat, thickness=0.018)
 
 
+def build_prehistory_subject(mats, end_frame, shot):
+    cyan, blue, gold, purple, white = mats
+    body = add_sphere(
+        "Clay dinosaur body",
+        (0, 0, 0),
+        (1.35, 0.72, 0.82),
+        blue,
+        3,
+    )
+    add_sphere("Dinosaur neck", (0.92, 0, 0.42), (0.48, 0.58, 0.68), blue, 3)
+    add_sphere("Dinosaur head", (1.48, 0, 0.82), (0.62, 0.54, 0.6), blue, 3)
+    add_sphere("Dinosaur snout", (2.0, 0, 0.56), (0.7, 0.49, 0.32), cyan, 3)
+    add_sphere("Dinosaur jaw", (1.97, 0, 0.27), (0.6, 0.45, 0.16), purple, 2)
+    add_sphere("Dinosaur eye", (1.57, -0.5, 1.02), (0.16, 0.1, 0.18), white, 2)
+    add_sphere("Dinosaur pupil", (1.62, -0.59, 1.02), (0.075, 0.055, 0.09), gold, 2)
+    tail = add_polyline(
+        "Curving dinosaur tail",
+        [(-0.9, 0, 0), (-1.6, 0, -0.12), (-2.35, 0, -0.36), (-3.0, 0, -0.72)],
+        blue,
+        thickness=0.2,
+    )
+    animate_location(tail, end_frame, (-0.08, 0, 0), (0.08, 0, 0))
+    for side in (-1, 1):
+        add_sphere(
+            f"Dinosaur leg {side}",
+            (side * 0.72, 0, -0.92),
+            (0.34, 0.4, 0.64),
+            blue,
+            2,
+        )
+        add_sphere(
+            f"Dinosaur foot {side}",
+            (side * 0.72 + 0.16, -0.12, -1.35),
+            (0.48, 0.42, 0.2),
+            purple,
+            2,
+        )
+        add_sphere(
+            f"Dinosaur arm {side}",
+            (side * 0.9, -0.02, -0.1),
+            (0.22, 0.28, 0.42),
+            cyan,
+            2,
+        )
+    for index in range(5):
+        x = 0.7 - index * 0.42
+        add_sphere(
+            f"Dinosaur back plate {index}",
+            (x, 0, 0.68),
+            (0.2, 0.18, 0.27),
+            gold if index % 2 else purple,
+            2,
+        )
+    return body
+
+
 def focus_for_prompt(prompt):
     text = prompt.lower()
     groups = (
@@ -307,7 +384,7 @@ def focus_for_prompt(prompt):
     )
     for keywords, label in groups:
         if any(keyword in text for keyword in keywords):
-            return label, keywords[0]
+            return label.lower(), keywords[0]
     return "SCIENCE", "science"
 
 
@@ -411,6 +488,8 @@ def build_subject(kind, mats, end_frame, shot=0):
                 (0.2 * index, 0.1 * index, 0),
             )
             animate_rotation(ring, end_frame, axis=2, turns=0.18)
+    elif kind == "prehistory":
+        primary = build_prehistory_subject(mats, end_frame, shot)
     elif kind == "history":
         primary = add_cube("Ancient monument base", (0, 0, -0.5), (4.8, 3.0, 1.0), gold)
         for level in range(4):
@@ -443,11 +522,12 @@ def build_subject(kind, mats, end_frame, shot=0):
             )
             animate_rotation(ring, end_frame, axis=index % 3, turns=1 if index % 2 == 0 else -1)
 
-    animate_rotation(primary, end_frame, axis=2, turns=0.25)
+    if kind != "prehistory":
+        animate_rotation(primary, end_frame, axis=2, turns=0.25)
     return primary
 
 
-def create_scene(scene_data, output_path, duration):
+def create_scene(scene_data, output_path, duration, build_only=False):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
 
@@ -456,17 +536,18 @@ def create_scene(scene_data, output_path, duration):
     _, kind = focus_for_prompt(f"{prompt} {motion}")
     scene_index = max(1, int(scene_data.get("scene_index", 1)))
     shot = (scene_index - 1) % 5
-    end_frame = max(72, int(duration * 24))
+    end_frame = max(36, int(duration * 12))
     scene = bpy.context.scene
     render_engine_name = configure_render_engine(scene)
     scene.render.resolution_x = 720
     scene.render.resolution_y = 1280
     scene.render.resolution_percentage = 100
-    scene.render.fps = 24
+    scene.render.fps = 12
     scene.frame_start = 1
     scene.frame_end = end_frame
     scene.render.image_settings.color_mode = "RGB"
-    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.file_format = "JPEG"
+    scene.render.image_settings.quality = 90
     scene.render.filepath = output_path
     scene.render.film_transparent = False
     scene.render.resolution_percentage = 100
@@ -477,10 +558,7 @@ def create_scene(scene_data, output_path, duration):
     scene.view_settings.view_transform = "AgX" if "AgX" in view_transforms else "Standard"
     scene.render.film_transparent = False
     if hasattr(scene.render, "use_motion_blur"):
-        scene.render.use_motion_blur = True
-    if render_engine_name == "Eevee" and hasattr(scene, "eevee"):
-        if hasattr(scene.eevee, "motion_blur_steps"):
-            scene.eevee.motion_blur_steps = 2
+        scene.render.use_motion_blur = False
 
     world = scene.world
     world.use_nodes = True
@@ -512,8 +590,14 @@ def create_scene(scene_data, output_path, duration):
     mats = [material(name, color, textured=True) for name, color in PALETTE.items()]
     primary = build_subject(kind, mats, end_frame, shot)
     add_area_light("Warm cinematic key", (-7, -10, 8), (0, 0, 0), (1.0, 0.78, 0.57), 1500, 7)
-    add_area_light("Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8)
-    add_area_light("Colored rim light", (0, 5, 7), (0, 0, 0), (0.55, 0.38, 1.0), 1900, 5)
+    add_area_light(
+        "Cool soft fill", (7, -7, 1), (0, 0, 0), (0.46, 0.72, 1.0), 950, 8,
+        use_shadow=False,
+    )
+    add_area_light(
+        "Colored rim light", (0, 5, 7), (0, 0, 0), (0.55, 0.38, 1.0), 1900, 5,
+        use_shadow=False,
+    )
 
     random.seed(2026 + scene_index * 97)
     stars = []
@@ -561,15 +645,19 @@ def create_scene(scene_data, output_path, duration):
 
     scene.render.use_file_extension = True
     scene.frame_set(1)
-    print(f"[Blender] Rendering physically shaded 3D frames with {render_engine_name}.")
-    bpy.ops.render.render(animation=True)
+    if build_only:
+        bpy.ops.wm.save_as_mainfile(filepath=output_path)
+        print(f"[Blender] Saved prepared scene with {render_engine_name}: {output_path}")
+    else:
+        print(f"[Blender] Rendering 3D animation with {render_engine_name}.")
+        bpy.ops.render.render(animation=True)
 
 
 def main():
     args = arguments()
     with open(args.input_json, encoding="utf-8") as scene_file:
         scene_data = json.load(scene_file)
-    create_scene(scene_data, args.output, args.duration)
+    create_scene(scene_data, args.output, args.duration, build_only=args.build_only)
 
 
 if __name__ == "__main__":

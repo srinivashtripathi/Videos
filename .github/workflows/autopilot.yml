@@ -1,4 +1,4 @@
-name: Twice-daily YouTube Shorts
+name: Manual YouTube Shorts Pipeline
 
 on:
   schedule:
@@ -9,12 +9,15 @@ on:
         description: 'Optional custom topic (blank = Autopilot crawler)'
         required: false
         default: ''
+
 jobs:
-  generate-and-upload:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 50
     permissions:
       contents: read
+    outputs:
+      scene_indexes: ${{ steps.manifest.outputs.scene_indexes }}
     steps:
       - uses: actions/checkout@v4
 
@@ -23,42 +26,135 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install System Dependencies
+      - name: Install scene preparation dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg imagemagick libegl1 libegl-mesa0 libgl1-mesa-dri \
-            libcairo2-dev libpango1.0-dev \
-            pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
-            dvisvgm fonts-noto-core blender
+          sudo apt-get install -y ffmpeg imagemagick libegl1 libegl-mesa0 libgl1-mesa-dri xvfb \
+            libcairo2-dev libpango1.0-dev pkg-config python3-dev \
+            texlive-latex-extra texlive-fonts-recommended dvisvgm fonts-noto-core blender
 
-      - name: Install Python Packages
+      - name: Install Python packages
         run: pip install -r requirements.txt
 
-      - name: Generate video
+      - name: Generate the story and prepare Blender scenes
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL: claude-sonnet-5-5
-          BLENDER_RENDER_ENGINE: EEVEE
+          BLENDER_RENDER_ENGINE: WORKBENCH
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: "1"
           CUSTOM_PROMPT: ${{ github.event.inputs.custom_prompt }}
         run: |
+          mkdir -p render_package
           if [ -n "$CUSTOM_PROMPT" ]; then
-            python engine.py --prompt "$CUSTOM_PROMPT"
+            python engine.py --prompt "$CUSTOM_PROMPT" --prepare-render-package render_package
           else
-            python engine.py
+            python engine.py --prepare-render-package render_package
           fi
+
+      - name: Export scene matrix
+        id: manifest
+        run: |
+          python -c 'import json; manifest=json.load(open("render_package/render_package.json", encoding="utf-8")); print("scene_indexes="+json.dumps([scene["scene_index"] for scene in manifest["scenes"]]))' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-package
+          path: render_package
+          retention-days: 1
+
+  render-scenes:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        scene: ${{ fromJSON(needs.prepare.outputs.scene_indexes) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install headless Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender xvfb
+          python -m pip install requests
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: render-package
+          path: render_package
+
+      - name: Render assigned scene frames
+        env:
+          BLENDER_RENDER_ENGINE: WORKBENCH
+          BLENDER_RENDER_TIMEOUT_SECONDS: "480"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          python render_scene_job.py \
+            --package-dir render_package \
+            --scene-index "${{ matrix.scene }}" \
+            --output-dir frames
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scene-frames-${{ matrix.scene }}
+          path: frames/scene_${{ matrix.scene }}_frame_*.jpg
+          if-no-files-found: ignore
+          retention-days: 1
+
+  stitch-and-publish:
+    needs: [prepare, render-scenes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install assembly dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg imagemagick libcairo2-dev libpango1.0-dev \
+            pkg-config python3-dev texlive-latex-extra texlive-fonts-recommended \
+            dvisvgm fonts-noto-core
+          pip install -r requirements.txt
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: render-package
+          path: render_package
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scene-frames-*
+          merge-multiple: true
+          path: frames
+
+      - name: Assemble and validate the final Short
+        run: python assemble_render_package.py --package-dir render_package --frames-dir frames
 
       - name: Upload video to YouTube (public)
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: python youtube_uploader.py
+        run: python youtube_uploader.py --metadata render_package/video_meta.json
 
-      - name: Save rendered video artifact
-        uses: actions/upload-artifact@v4
-        if: ${{ always() }}
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: story-tellers-short
           path: final_hindi_short.mp4
