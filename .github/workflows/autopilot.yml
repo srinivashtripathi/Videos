@@ -251,6 +251,14 @@ jobs:
         run: python episode_identity.py check
       - name: Publish moral story publicly
         if: ${{ needs.prepare.outputs.preview != 'true' && (github.event_name == 'schedule' || inputs.publish) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-attempt-${{ steps.episode.outputs.episode_id }}
+          path: moral_package/episode_id.txt
+          if-no-files-found: error
+          retention-days: 90
+      - name: Upload moral story publicly
+        if: ${{ needs.prepare.outputs.preview != 'true' && (github.event_name == 'schedule' || inputs.publish) }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}

@@ -35,15 +35,16 @@ def check_receipts(directory: Path, repository: str, token: str) -> str:
     episode_id = read_id(directory)
     if not token or not re.fullmatch(r"[^/]+/[^/]+", repository):
         raise ValueError("GitHub repository and token are required to check upload receipts.")
-    response = requests.get(
-        f"https://api.github.com/repos/{repository}/actions/artifacts",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
-        params={"name": f"youtube-publication-{episode_id}", "per_page": 1},
-        timeout=(15, 30),
-    )
-    response.raise_for_status()
-    if response.json()["total_count"]:
-        raise RuntimeError("An upload receipt exists for this episode; inspect it before any retry.")
+    for prefix in ("youtube-publication", "youtube-attempt"):
+        response = requests.get(
+            f"https://api.github.com/repos/{repository}/actions/artifacts",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+            params={"name": f"{prefix}-{episode_id}", "per_page": 1},
+            timeout=(15, 30),
+        )
+        response.raise_for_status()
+        if response.json()["total_count"]:
+            raise RuntimeError("An upload receipt or attempt exists for this episode; inspect the channel before any retry.")
     return episode_id
 
 

@@ -15,9 +15,20 @@ class EpisodeIdentityTests(unittest.TestCase):
             self.assertEqual(episode_identity.initialize(path, "123"), identity)
             response = SimpleNamespace(raise_for_status=Mock(), json=lambda: {"total_count": 1})
             with patch("episode_identity.requests.get", return_value=response) as get:
-                with self.assertRaisesRegex(RuntimeError, "receipt exists"):
+                with self.assertRaisesRegex(RuntimeError, "receipt or attempt"):
                     episode_identity.check_receipts(path, "owner/repo", "token")
             self.assertEqual(get.call_args.kwargs["params"]["name"], f"youtube-publication-{identity}")
+
+    def test_ambiguous_prior_attempt_blocks_new_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            identity = episode_identity.initialize(path, "")
+            responses = [SimpleNamespace(raise_for_status=Mock(), json=lambda count=count: {"total_count": count})
+                         for count in (0, 1)]
+            with patch("episode_identity.requests.get", side_effect=responses) as get:
+                with self.assertRaisesRegex(RuntimeError, "attempt"):
+                    episode_identity.check_receipts(path, "owner/repo", "token")
+            self.assertEqual(get.call_args.kwargs["params"]["name"], f"youtube-attempt-{identity}")
 
     def test_legacy_recovery_is_preserved_but_cannot_be_published(self):
         with tempfile.TemporaryDirectory() as directory:

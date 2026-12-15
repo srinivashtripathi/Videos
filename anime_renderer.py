@@ -36,15 +36,6 @@ LOCATION_SKIES = {
 HAIR_COLORS = {"teal": "#30334c", "saffron": "#68443a", "indigo": "#302d5d", "rose": "#753953"}
 
 
-def caption_font_dir(output):
-    source = Path(__file__).parent / "assets" / "fonts"
-    try:
-        return os.path.relpath(source, output.resolve()).replace("\\", "/")
-    except ValueError:
-        shutil.copytree(source, output / "fonts", dirs_exist_ok=True)
-        return "fonts"
-
-
 def background(scene):
     location = scene["location"]
     day_sky = LOCATION_SKIES[location]
@@ -396,6 +387,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     path.write_text(header + "".join(lines), encoding="utf-8")
 
 
+def caption_font_dir(output):
+    bundled_fonts = Path(__file__).resolve().parent / "assets" / "fonts"
+    try:
+        return os.path.relpath(bundled_fonts, output.resolve()).replace("\\", "/")
+    except ValueError:
+        staged_fonts = output / "fonts"
+        staged_fonts.mkdir(exist_ok=True)
+        for font_file in bundled_fonts.iterdir():
+            if font_file.is_file():
+                staged_file = staged_fonts / font_file.name
+                temporary_file = staged_fonts / f".{font_file.name}.{os.getpid()}.partial"
+                try:
+                    shutil.copy2(font_file, temporary_file)
+                    temporary_file.replace(staged_file)
+                finally:
+                    temporary_file.unlink(missing_ok=True)
+        return "fonts"
+
+
 def audio_amplitudes(path):
     pcm = subprocess.run(
         [FFMPEG, "-v", "error", "-i", str(path), "-f", "s16le", "-ac", "1", "-ar", "12000", "-"],
@@ -500,7 +510,7 @@ def assemble(directory, clips, target):
     )
     duration = validate_video(target, package["duration"], tolerance=2)
     if not package["preview"]:
-        validate_encoded_duration(duration)
+        validate_encoded_duration(duration, package["duration"])
     print(f"[Anime] Final episode: {duration:.2f}s, {target}", flush=True)
 
 

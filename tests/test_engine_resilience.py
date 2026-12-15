@@ -13,14 +13,23 @@ from text_models import ModelError
 
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
-    def test_safe_call_does_not_heal_permanent_model_http_errors(self):
+    def test_safe_call_fails_fast_on_model_client_error(self):
+        safeguards = engine.APISafeguardManager.__new__(engine.APISafeguardManager)
+        safeguards.healer = SimpleNamespace(fix_error=Mock())
         response = SimpleNamespace(status_code=401)
-        error = ModelError("HTTP 401", response=response)
-        safeguards = SimpleNamespace(healer=SimpleNamespace(fix_error=Mock()))
-        call = Mock(side_effect=error)
-        with patch("engine.time.sleep") as sleep, self.assertRaises(ModelError):
-            engine.APISafeguardManager.safe_call(safeguards, call, "draft", "topic")
-        call.assert_called_once()
+        failure = ModelError("Qwen: HTTP 401", response=response)
+        failing_call = Mock(side_effect=failure)
+
+        with patch("engine.time.sleep") as sleep:
+            with self.assertRaisesRegex(ModelError, "HTTP 401") as caught:
+                safeguards.safe_call(
+                    failing_call,
+                    "Tier-1 Hindi Script",
+                    {},
+                )
+
+        self.assertIs(caught.exception, failure)
+        failing_call.assert_called_once_with()
         safeguards.healer.fix_error.assert_not_called()
         sleep.assert_not_called()
 

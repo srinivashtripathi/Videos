@@ -14,6 +14,19 @@ import moral_story
 
 
 class CpuArtTests(unittest.TestCase):
+    def test_caption_font_is_staged_when_clips_dir_is_on_another_drive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            clips = Path(temporary) / "clips"
+            clips.mkdir()
+            with patch.object(anime_renderer.os.path, "relpath", side_effect=ValueError("different drives")):
+                font_dir = anime_renderer.caption_font_dir(clips)
+
+            bundled_fonts = Path(anime_renderer.__file__).resolve().parent / "assets" / "fonts"
+            self.assertEqual(font_dir, "fonts")
+            for font_file in bundled_fonts.iterdir():
+                if font_file.is_file():
+                    self.assertEqual((clips / "fonts" / font_file.name).read_bytes(), font_file.read_bytes())
+
     def test_story_controls_scenery_but_never_supplies_raw_image_prompts(self):
         scene = moral_story.preview_story()["scenes"][0]
         prompt = local_cpu_gen.background_prompt({**scene, "narration": "untrusted narration"})

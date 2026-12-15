@@ -35,10 +35,11 @@ VOICE_PROFILES = {
 }
 UNSAFE_STORY_TERMS = (
     "मारपीट", "हत्या", "हथियार", "बंदूक", "बलात्कार", "आत्महत्या", "शोषण",
-    "नशा", "धूम्रपान", "जहर", "चाकू", "खून", "किडनैप", "अपहरण", "गाली",
+    "नशा", "धूम्रपान", "जहर", "ज़हर", "चाकू", "खून", "किडनैप", "अपहरण", "गाली",
+    "हथियारों", "बंदूकें", "बंदूकों", "गालियाँ", "गालियां", "गालियों",
     "kidnap", "suicide", "abuse", "weapon", "gun", "blood", "murder", "drug",
     "tobacco", "alcohol", "poison", "sexual",
-    "गालियां", "गालियाँ", "गालियों", "हथियारों", "बंदूकें", "बंदूकों", "हत्याओं",
+    "हत्याओं",
     "murderer", "murderers", "weapons", "guns", "drugs",
 )
 
@@ -269,9 +270,16 @@ def validate_duration(seconds):
         )
 
 
-def validate_encoded_duration(seconds):
-    if not math.isfinite(seconds) or not MIN_DURATION <= seconds <= MAX_DURATION + 2:
-        raise ValueError("Final video is outside the permitted long-form duration window.")
+def validate_encoded_duration(seconds, expected, tolerance=2):
+    if (
+        not math.isfinite(seconds)
+        or not MIN_DURATION <= seconds <= MAX_DURATION + 2
+        or abs(seconds - expected) > tolerance
+    ):
+        raise ValueError(
+            f"Saved long-form MP4 duration is {seconds:.2f}s; expected {expected:.2f}s "
+            f"within {tolerance}s and between {MIN_DURATION}-{MAX_DURATION + 2}s."
+        )
 
 
 def probe(path, *, decode=False):
@@ -385,8 +393,6 @@ def parse_story_draft(raw):
 
 def generate_story(topic, *, require_both=False, directory=None, resume_outline=False):
     models = configured_models()
-    if require_both and len(models) != 2:
-        raise RuntimeError("New episodes require QWEN_API_KEY and either KIMI_API_KEY or NVIDIA_API_KEY.")
     outline_path = directory / "outline.json" if directory is not None else None
     cached = None
     if resume_outline:
@@ -395,6 +401,11 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
         cached = json.loads(outline_path.read_text(encoding="utf-8"))
         if cached.get("topic") != topic or not cached.get("outline") or not cached.get("variation"):
             raise ValueError("Saved outline is invalid or its topic differs from the recovery request.")
+    kimi_only_recovery = (
+        cached is not None and len(models) == 1 and models[0].name == "Kimi"
+    )
+    if require_both and len(models) != 2 and not kimi_only_recovery:
+        raise RuntimeError("New episodes require QWEN_API_KEY and either KIMI_API_KEY or NVIDIA_API_KEY.")
     variation = cached["variation"] if cached else secrets.token_hex(8)
     prompt = story_prompt(topic) + f"\nCreative variation identifier: {variation}."
     if cached:
@@ -463,7 +474,7 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
             try:
                 story = validate_story(story)
             except ValueError:
-                if not require_both:
+                if not require_both or len(models) != 2:
                     raise
                 story = validate_story(repair_visual_enums(story, models[1], directory))
             print(f"[Story] Validated {writer.name} storyboard: {len(story['scenes'])} scenes.", flush=True)
