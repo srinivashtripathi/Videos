@@ -1,0 +1,135 @@
+name: Publish verified moral story
+run-name: Publish moral story from run ${{ inputs.source_run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Successful Anime Moral Stories run containing the full episode'
+        required: true
+        type: string
+      confirm_not_uploaded:
+        description: 'I checked YouTube and the source logs: this episode was not uploaded'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-moral-story-${{ inputs.source_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-moral.txt
+      - name: Validate source and reject a recorded prior upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CONFIRM_NOT_UPLOADED: ${{ inputs.confirm_not_uploaded }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          source = os.environ["SOURCE_RUN_ID"]
+          if not source.isascii() or not source.isdecimal() or int(source) <= 0:
+              raise ValueError("source_run_id must be a positive numeric run ID.")
+          if os.environ["CONFIRM_NOT_UPLOADED"] != "true":
+              raise ValueError("Check YouTube and the source logs before confirming this upload.")
+
+          def api(path):
+              result = subprocess.run(
+                  ["gh", "api", path], check=True, capture_output=True, text=True, timeout=30,
+              )
+              return json.loads(result.stdout)
+
+          repo = os.environ["GH_REPO"]
+          run = api(f"repos/{repo}/actions/runs/{source}")
+          if run["name"] != "Anime Moral Stories" or run["conclusion"] != "success":
+              raise ValueError("The source must be a successful Anime Moral Stories run.")
+          receipts = api(
+              f"repos/{repo}/actions/artifacts?name=youtube-publication-{source}&per_page=100"
+          )
+          if receipts["total_count"]:
+              raise RuntimeError(
+                  "An upload receipt already exists for this episode. Inspect its video ID; "
+                  "do not upload again, even if the earlier publication step failed."
+              )
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: moral-package
+          path: moral_package
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: anime-moral-story
+          path: saved_episode
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - name: Install validation and upload dependencies
+        run: pip install -r requirements-moral.txt
+      - name: Verify the saved full-length MP4 before uploading
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import subprocess
+
+          from moral_story import FFMPEG, probe, validate_duration
+
+          package = json.loads(Path("moral_package/package.json").read_text(encoding="utf-8"))
+          if package.get("preview") is not False or len(package["scenes"]) != 32:
+              raise ValueError("Only a complete 32-scene production episode can be published.")
+          validate_duration(package["duration"])
+          video = Path("saved_episode/final_moral_story.mp4")
+          data = probe(video)
+          duration = float(data["format"]["duration"])
+          validate_duration(duration)
+          streams = data["streams"]
+          videos = [stream for stream in streams if stream["codec_type"] == "video"]
+          if len(videos) != 1 or (videos[0]["width"], videos[0]["height"]) != (1280, 720):
+              raise ValueError("The episode must have one 1280x720 video stream.")
+          if not any(stream["codec_type"] == "audio" for stream in streams):
+              raise ValueError("The episode has no narration audio.")
+          if abs(duration - package["duration"]) > 2:
+              raise ValueError("Saved MP4 duration does not match the prepared story.")
+          subprocess.run(
+              [FFMPEG, "-v", "error", "-xerror", "-i", str(video), "-f", "null", "-"],
+              check=True, capture_output=True, timeout=180,
+          )
+          print(f"Verified saved episode: {duration:.2f} seconds. No story API or render was called.")
+          PY
+      - name: Upload the verified episode publicly
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python youtube_uploader.py \
+            --video saved_episode/final_moral_story.mp4 \
+            --metadata moral_package/video_meta.json \
+            --made-for-kids
+      - name: Retain upload receipt even if public visibility verification fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-publication-${{ inputs.source_run_id }}
+          path: saved_episode/*.upload.json
+          if-no-files-found: ignore
+          retention-days: 90
