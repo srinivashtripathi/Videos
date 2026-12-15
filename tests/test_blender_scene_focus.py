@@ -3,7 +3,10 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from blender_engine import select_render_engine
 
 
 def load_blender_scene():
@@ -59,6 +62,67 @@ class BlenderSceneFocusTests(unittest.TestCase):
 
         self.assertIs(result, marker)
         builder.assert_called_once()
+
+    def test_workbench_request_falls_back_to_available_eevee(self):
+        scene_module = load_blender_scene()
+        scene = SimpleNamespace(
+            render=SimpleNamespace(
+                bl_rna=SimpleNamespace(
+                    properties={
+                        "engine": SimpleNamespace(
+                            enum_items=[SimpleNamespace(identifier="BLENDER_EEVEE")]
+                        )
+                    }
+                ),
+                engine=None,
+            ),
+            eevee=None,
+        )
+        with (
+            patch.dict("os.environ", {"BLENDER_RENDER_ENGINE": "WORKBENCH"}),
+            patch("builtins.print") as print_message,
+        ):
+            result = scene_module.configure_render_engine(scene)
+
+        self.assertEqual(result, "Eevee")
+        self.assertEqual(scene.render.engine, "BLENDER_EEVEE")
+        print_message.assert_called_once()
+
+    def test_workbench_request_falls_back_to_cpu_cycles(self):
+        scene_module = load_blender_scene()
+        scene = SimpleNamespace(
+            render=SimpleNamespace(
+                bl_rna=SimpleNamespace(
+                    properties={
+                        "engine": SimpleNamespace(
+                            enum_items=[SimpleNamespace(identifier="CYCLES")]
+                        )
+                    }
+                ),
+                engine=None,
+            ),
+            cycles=SimpleNamespace(device=None, samples=None, use_denoising=None),
+        )
+        with patch.dict("os.environ", {"BLENDER_RENDER_ENGINE": "WORKBENCH"}):
+            result = scene_module.configure_render_engine(scene)
+
+        self.assertEqual(result, "Cycles CPU")
+        self.assertEqual(scene.render.engine, "CYCLES")
+        self.assertEqual(scene.cycles.device, "CPU")
+        self.assertEqual(scene.cycles.samples, 16)
+        self.assertTrue(scene.cycles.use_denoising)
+
+    def test_workbench_is_selected_when_available(self):
+        self.assertEqual(
+            select_render_engine(
+                {"BLENDER_WORKBENCH", "BLENDER_EEVEE_NEXT"}, "WORKBENCH"
+            ),
+            "BLENDER_WORKBENCH",
+        )
+
+    def test_workbench_request_errors_when_no_renderer_is_available(self):
+        with self.assertRaisesRegex(RuntimeError, "none of Workbench, Eevee, or Cycles"):
+            select_render_engine(set(), "WORKBENCH")
 
 
 if __name__ == "__main__":

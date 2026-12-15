@@ -1,10 +1,10 @@
-# Twice-daily YouTube Shorts Pipeline
+# Manual YouTube Shorts Pipeline
 
-The GitHub Actions workflow is scheduled daily at **08:00 and 20:00 UTC** (13:30 and 01:30 India Standard Time), and can also be started manually. GitHub Actions uses UTC for cron schedules.
+The GitHub Actions workflow is **manual-only**; the schedule has been removed. Start it any time from **Actions → Manual YouTube Shorts Pipeline → Run workflow** and optionally provide a custom topic.
 
 The pipeline uses Claude to select or develop a topic, write the Hindi narration and storyboard, and produce YouTube metadata. It synthesizes narration with Edge TTS, renders formula scenes with Manim + LaTeX, and prepares Blender scenes for parallel rendering. Blender scene frames are split across a GitHub Actions matrix of up to 10 workers, then FFmpeg and MoviePy assemble the portrait video, burn in Hindi captions, and upload publicly to YouTube.
 
-Blender uses its CPU-friendly **Workbench** renderer with material colors, studio lighting, shadows, cavity shading, and outlines. Frames render at 720x1280 and 12 fps, then encode to 24 fps. Each scene is retried once at reduced resolution if its full-resolution render fails. Workbench is a stylized 3D renderer, not a photorealistic path tracer. The project still uses a limited procedural scene library rather than authored character rigs or a reusable external asset library, so story-specific character animation and professional claymation quality are not guaranteed. The matrix reduces total wall-clock time but cannot guarantee that Blender, GitHub-hosted runners, third-party APIs, or YouTube will never fail.
+Blender prefers its CPU-friendly **Workbench** renderer with material colors, studio lighting, shadows, cavity shading, and outlines. Some Ubuntu Blender builds omit Workbench, so the renderer now falls back to an available Eevee engine, then CPU Cycles, rather than aborting scene preparation. Frames render at 720x1280 and 12 fps, then encode to 24 fps. Each scene is retried once at reduced resolution if its full-resolution render fails. Workbench is a stylized 3D renderer, not a photorealistic path tracer. The project still uses a limited procedural scene library rather than authored character rigs or a reusable external asset library, so story-specific character animation and professional claymation quality are not guaranteed. The matrix reduces total wall-clock time but cannot guarantee that Blender, GitHub-hosted runners, third-party APIs, or YouTube will never fail.
 
 ## Required GitHub Actions secrets
 
@@ -21,7 +21,7 @@ No NVIDIA, Kimi, FLUX, Wan, fal.ai, or ComfyUI secret is used by this pipeline. 
 
 ## Running the workflow
 
-Use **Actions → Twice-daily YouTube Shorts Pipeline → Run workflow** to start a manual run and optionally provide a custom topic. Videos are uploaded publicly. The repository's workflow was previously disabled; it must be enabled after this scheduled version is merged into the default branch. Avoid enabling the older default-branch workflow first, since it can run the legacy renderer.
+Use **Actions → Manual YouTube Shorts Pipeline → Run workflow** to start a run. Videos are uploaded publicly. The workflow remains enabled for manual dispatch, but no scheduled executions are configured.
 
 ## Local rendering
 

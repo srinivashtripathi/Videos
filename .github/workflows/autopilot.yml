@@ -1,8 +1,6 @@
 name: Manual YouTube Shorts Pipeline
 
 on:
-  schedule:
-    - cron: '0 8,20 * * *'
   workflow_dispatch:
     inputs:
       custom_prompt:

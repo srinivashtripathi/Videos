@@ -8,6 +8,8 @@ import sys
 import bpy
 from mathutils import Vector
 
+from blender_engine import select_render_engine
+
 
 PALETTE = {
     "cyan": (0.04, 0.88, 1.0, 1),
@@ -211,25 +213,24 @@ def add_area_light(name, location, target, color, energy, size, use_shadow=True)
 
 def configure_render_engine(scene):
     requested = os.environ.get("BLENDER_RENDER_ENGINE", "EEVEE").strip().upper()
-    if requested not in {"EEVEE", "CYCLES", "WORKBENCH"}:
-        raise ValueError("BLENDER_RENDER_ENGINE must be EEVEE, CYCLES, or WORKBENCH.")
     available = {
         item.identifier
         for item in scene.render.bl_rna.properties["engine"].enum_items
     }
-    if requested == "CYCLES":
-        if "CYCLES" not in available:
-            raise RuntimeError("This Blender build does not provide the requested Cycles engine.")
-        scene.render.engine = "CYCLES"
+    selected = select_render_engine(available, requested)
+    if requested == "WORKBENCH" and selected != "BLENDER_WORKBENCH":
+        print(
+            f"[Blender] Workbench is unavailable; using {selected} for rendering."
+        )
+
+    scene.render.engine = selected
+    if selected == "CYCLES":
         scene.cycles.device = "CPU"
         scene.cycles.samples = 16
         scene.cycles.use_denoising = True
         return "Cycles CPU"
 
-    if requested == "WORKBENCH":
-        if "BLENDER_WORKBENCH" not in available:
-            raise RuntimeError("This Blender build does not provide the Workbench engine.")
-        scene.render.engine = "BLENDER_WORKBENCH"
+    if selected == "BLENDER_WORKBENCH":
         shading = scene.display.shading
         shading.light = "STUDIO"
         shading.color_type = "MATERIAL"
@@ -246,13 +247,6 @@ def configure_render_engine(scene):
             shading.curvature_valley_factor = 1.0
         return "Workbench"
 
-    eevee_engine = next(
-        (identifier for identifier in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE") if identifier in available),
-        None,
-    )
-    if not eevee_engine:
-        raise RuntimeError("This Blender build does not provide the Eevee render engine.")
-    scene.render.engine = eevee_engine
     if hasattr(scene, "eevee"):
         eevee = scene.eevee
         if hasattr(eevee, "taa_render_samples"):
