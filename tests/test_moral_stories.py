@@ -71,30 +71,38 @@ class MoralStoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct"):
             moral_story.validate_story(data)
 
-    def test_claude_truncation_retries_with_a_larger_output_budget(self):
-        calls = []
-
-        def create(**kwargs):
-            calls.append(kwargs)
-            if len(calls) == 1:
-                return SimpleNamespace(
-                    stop_reason="max_tokens", usage=SimpleNamespace(output_tokens=32768),
-                    content=[SimpleNamespace(type="text", text="")],
-                )
-            story = production_story()
-            return SimpleNamespace(
-                stop_reason="end_turn", usage=SimpleNamespace(output_tokens=12000),
-                content=[SimpleNamespace(type="text", text=json.dumps(story, ensure_ascii=False))],
-            )
-
-        client = SimpleNamespace(messages=SimpleNamespace(create=create))
-        module = SimpleNamespace(Anthropic=lambda **_kwargs: client)
-        with patch.dict("sys.modules", {"anthropic": module}), patch.dict(
-            os.environ, {"CLAUDE_API_KEY": "test-key"},
+    def test_kimi_truncation_retries_with_a_larger_output_budget(self):
+        story = production_story()
+        bodies = [
+            {"choices": [{"finish_reason": "length", "message": {"content": ""}}],
+             "usage": {"completion_tokens": 32768}},
+            {"choices": [{"finish_reason": "stop",
+                          "message": {"content": json.dumps(story, ensure_ascii=False)}}],
+             "usage": {"completion_tokens": 12000}},
+        ]
+        responses = [
+            SimpleNamespace(raise_for_status=lambda: None, json=lambda body=body: body)
+            for body in bodies
+        ]
+        with patch.object(moral_story.requests, "post", side_effect=responses) as post, patch.dict(
+            os.environ, {"NVIDIA_API_KEY": "test-key"},
         ):
             story = moral_story.generate_story("A gentle teamwork story")
         self.assertEqual(len(story["scenes"]), 32)
+        self.assertEqual(post.call_args_list[0].args[0], moral_story.NVIDIA_CHAT_URL)
+        self.assertEqual(post.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer test-key")
+        calls = [call.kwargs["json"] for call in post.call_args_list]
         self.assertEqual([call["max_tokens"] for call in calls], [32768, 49152])
+        self.assertEqual(calls[0]["model"], "moonshotai/kimi-k3")
+        self.assertFalse(calls[0]["stream"])
+
+    def test_story_generation_requires_nvidia_secret_before_network_access(self):
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": ""}), patch.object(
+            moral_story.requests, "post",
+        ) as post:
+            with self.assertRaisesRegex(RuntimeError, "NVIDIA_API_KEY"):
+                moral_story.generate_story("a story")
+        post.assert_not_called()
 
     def test_unsupported_visuals_and_missing_cast_fail_before_paid_narration(self):
         for field, value in (("location", "spaceship"), ("camera", "unknown"), ("prop", "dragon")):
@@ -135,7 +143,7 @@ class MoralStoryTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.object(moral_story, "generate_story", side_effect=AssertionError("Claude called")),
+            patch.object(moral_story, "generate_story", side_effect=AssertionError("Kimi called")),
             patch.object(moral_story, "synthesize", side_effect=fake_synthesis),
         ):
             directory = Path(temporary)

@@ -1,6 +1,6 @@
 # Anime-inspired Hindi Moral Stories
 
-The production niche is **original fictional Hindi moral stories**, not science Shorts. Claude writes a complete dilemma, escalating consequences, a difficult choice, a believable resolution and an earned moral. Each episode has **32 scenes, 2-4 consistent characters and at least three story locations**. Every scene combines Hindi narration with a character's own dialogue; each cast member must speak. The script targets 940-1020 total spoken words, while the actual combined audio must measure **420-480 seconds (7-8 minutes)**.
+The production niche is **original fictional Hindi moral stories**, not science Shorts. NVIDIA's Kimi model writes a complete dilemma, escalating consequences, a difficult choice, a believable resolution and an earned moral. Each episode has **32 scenes, 2-4 consistent characters and at least three story locations**. Every scene combines Hindi narration with a character's own dialogue; each cast member must speak. The script targets 940-1020 total spoken words, while the actual combined audio must measure **420-480 seconds (7-8 minutes)**.
 
 **Every production episode must have 420-480 seconds of measured speech**. Word counts are only a drafting guide. Both preparation and final assembly enforce duration; an undersized story is rejected before upload, never extended using repeated footage, duplicate dialogue or silent padding. Final encoding can add up to two seconds of frame/audio rounding.
 
@@ -8,7 +8,7 @@ The production niche is **original fictional Hindi moral stories**, not science 
 
 The default is **original anime-inspired limited 2D cutout animation**, at 1280x720 landscape and 24 fps output from 12 fps animation. It uses cel-colored characters, angular hair, expressive eyes, facial emotions, blinking, speaker-timed mouth movement, gestures, walking, prop exchanges, camera cuts and slow camera movement. Dialogue captions identify the speaker. Clothing, hair and a distinct character voice profile remain consistent within a story.
 
-Supported settings are village, market, forest, home, river and field, with location-specific colors, day/sunset/night skies, rain, decorative details and scene variation. Available props are coins, seeds, books, lanterns and baskets. Claude must storyboard within these capabilities rather than promise unrenderable fights, crowds, creatures or arbitrary locations. Roles/names are narrative; they do not create unlimited costume designs. Original drawing code produces the art; there is no image-generation subscription or external image download.
+Supported settings are village, market, forest, home, river and field, with location-specific colors, day/sunset/night skies, rain, decorative details and scene variation. Available props are coins, seeds, books, lanterns and baskets. Kimi must storyboard within these capabilities rather than promise unrenderable fights, crowds, creatures or arbitrary locations. Roles/names are narrative; they do not create unlimited costume designs. Original drawing code produces the art; there is no image-generation subscription or external image download.
 
 Character voices use the two available Hindi Edge Neural voice identities (`hi-IN-MadhurNeural` and `hi-IN-SwaraNeural`) with four deterministic voice/pitch/rate profiles. Profiles are unique per cast member and cached with their audio; this distinguishes characters but is not four independent base voice models.
 
@@ -18,16 +18,16 @@ Character voices use the two available Hindi Edge Neural voice identities (`hi-I
 
 **Actions → Anime Moral Stories → Run workflow**:
 
-- **custom_prompt**: optional moral-story premise; blank lets Claude invent a dilemma. The old trend/science crawler is not used.
-- **preview**: makes a short narrated, deterministic example with no Claude call and **no YouTube upload**. This still calls Edge TTS. The duration minimum intentionally does not apply to previews.
-- **publish**: enabled by default for full episodes. Turn it off to test a complete long-form episode as a downloadable artifact without uploading. This does not bypass the production duration checks or Claude/TTS calls. Scheduled full episodes continue to publish.
+- **custom_prompt**: optional moral-story premise; blank lets Kimi invent a dilemma. The old trend/science crawler is not used.
+- **preview**: makes a short narrated, deterministic example with no Kimi call and **no YouTube upload**. This still calls Edge TTS. The duration minimum intentionally does not apply to previews.
+- **publish**: enabled by default for full episodes. Turn it off to test a complete long-form episode as a downloadable artifact without uploading. This does not bypass the production duration checks or Kimi/TTS calls. Scheduled full episodes continue to publish.
 - **recovery_run_id**: optionally reuse a previous run's `moral-package`, including its saved story and matching narration. Match the original preview setting. For production recovery, check the prior upload and enable **confirm_not_uploaded**. Never recover a video that already uploaded successfully.
 
 The existing twice-daily schedule is retained: **08:00 and 20:00 UTC**, or **13:30 and 01:30 IST**, cron `0 8,20 * * *`. GitHub may delay starts. Production runs upload **publicly**, as previously configured; preview runs never upload. Workflow concurrency prevents scheduled/manual runs from interrupting each other.
 
-Preparation checks YouTube OAuth before spending Claude credits. Claude gets at most two story attempts, with one SDK retry for transient requests. Narration and character lines are synthesized separately, with actual word timings, bounded retries and three concurrent scene tasks. Saved lines are reused only when their text, voice profile and rate fingerprint match. A failed/incomplete story package is retained for recovery; an invalid/too-short package cannot reach publishing.
+Preparation checks YouTube OAuth before requesting a Kimi story. Kimi gets at most two bounded story attempts, with an escalating output-token budget when a response is truncated. Narration and character lines are synthesized separately, with actual word timings, bounded retries and three concurrent scene tasks. Saved lines are reused only when their text, voice profile and rate fingerprint match. A failed/incomplete story package is retained for recovery; an invalid/too-short package cannot reach publishing. NVIDIA API pricing, availability and rate limits depend on your NVIDIA account; no price or uninterrupted service is guaranteed.
 
-Up to twenty lightweight scene workers run concurrently (32 scene jobs total), subject to your account's available concurrency. They render directly into compressed H.264 clips without storing thousands of JPEG artifacts. Each scene is limited to ten minutes of rendering. Assembly checks every clip, requires audio and landscape resolution, fully decodes the final file and verifies measured length before publishing. Stories/audio and final episodes have three-day retention; intermediate clips have one-day retention. Rendering/API/network/YouTube failures remain possible; inspect failures rather than blindly rerunning uploads. Monitor your GitHub Actions minutes, storage and Claude spending.
+Up to twenty lightweight scene workers run concurrently (32 scene jobs total), subject to your account's available concurrency. They render directly into compressed H.264 clips without storing thousands of JPEG artifacts. Each scene is limited to ten minutes of rendering. Assembly checks every clip, requires audio and landscape resolution, fully decodes the final file and verifies measured length before publishing. Stories/audio and final episodes have three-day retention; intermediate clips have one-day retention. Rendering/API/network/YouTube failures remain possible; inspect failures rather than blindly rerunning uploads. Monitor your GitHub Actions minutes, storage and NVIDIA API usage.
 
 ## Required secrets and channel setup
 
@@ -35,12 +35,12 @@ Configure these in **Settings → Secrets and variables → Actions**:
 
 | Secret | Purpose |
 | --- | --- |
-| `CLAUDE_API_KEY` | Original moral-story scripts and storyboards |
+| `NVIDIA_API_KEY` | NVIDIA NIM authentication for Kimi story generation |
 | `YOUTUBE_CLIENT_ID` | Google OAuth client ID |
 | `YOUTUBE_CLIENT_SECRET` | Matching client secret |
 | `YOUTUBE_REFRESH_TOKEN` | Refresh token with `youtube.upload` scope |
 
-No Gemini, Pollinations, NVIDIA or paid image/video model is used. The existing optional **Check Gemini API** workflow remains a diagnostic only, not a production dependency.
+The workflow defaults to NVIDIA's documented `moonshotai/kimi-k3` model. Set the optional Actions variable `NVIDIA_MODEL` only if another model ID is enabled for your account. The supplied `moonshotai/kimi-k3.1-pro` ID is not in NVIDIA's public model catalog at the time of this change. Kimi is used for text/story generation only; no Gemini or Pollinations API or image/video generation model is used by this pipeline. The existing optional **Check Gemini API** workflow remains a diagnostic only, not a production dependency. The legacy Blender pipeline still uses its separate Claude dependency and `CLAUDE_API_KEY`; the new scheduled moral-story workflow does not.
 
 The workflow changes the **content niche and new video metadata**, not your channel's name, About text, banner, audience designation or existing uploads. Update those in YouTube Studio if desired. Suggested About text: "Original Hindi moral stories about honesty, kindness and life's difficult choices, told through anime-inspired animated fiction." Set the channel/video audience truthfully in Studio; family-friendly moral stories are not automatically "made for kids." The uploader continues to use the account's existing audience configuration.
 
@@ -55,7 +55,7 @@ pip install -r requirements-moral.txt
 python moral_story.py --topic "An honest farmer must choose between easy money and a friend's trust"
 ```
 
-Set `CLAUDE_API_KEY` in the environment first. The default output is `moral_package`; choose a fresh directory or explicitly pass `--resume` to reuse/edit a saved story and avoid another Claude call. If speech is outside 420-480 seconds, revise `story.json` with substantive story development and resume; unchanged narration/dialogue lines are reused from the cache. No artificial slowing, silence padding or looping is used to meet length.
+Set `NVIDIA_API_KEY` in the environment first. The default output is `moral_package`; choose a fresh directory or explicitly pass `--resume` to reuse/edit a saved story and avoid another Kimi call. `NVIDIA_MODEL` defaults to `moonshotai/kimi-k3`. If speech is outside 420-480 seconds, revise `story.json` with substantive story development and resume; unchanged narration/dialogue lines are reused from the cache. No artificial slowing, silence padding or looping is used to meet length.
 
 Render each index from 1 through the package's scene count, then assemble:
 
@@ -70,7 +70,7 @@ The first command renders only scene 1; assembly requires **all** scenes. The wo
 python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json
 ```
 
-To try the visual style without Claude or uploading:
+To try the visual style without Kimi or uploading:
 
 ```shell
 python moral_story.py --preview
@@ -86,6 +86,6 @@ Enable YouTube Data API v3 and configure an OAuth client. With the downloaded cl
 
 If Google returns `invalid_grant`, refresh authorization with the matching client and update the secret. External OAuth consent apps left in Testing commonly receive refresh tokens that expire after seven days. Configure Production if appropriate. `python youtube_uploader.py --check-auth` tests refresh without uploading.
 
-For the new pipeline, save the `anime-moral-story` final artifact and `moral-package` metadata. If only uploading failed with a confirmed authorization rejection, upload the saved files after fixing authorization, without calling Claude or rendering again. Investigate uncertain upload outcomes first to avoid duplicates.
+For the new pipeline, save the `anime-moral-story` final artifact and `moral-package` metadata. If only uploading failed with a confirmed authorization rejection, upload the saved files after fixing authorization, without calling Kimi or rendering again. Investigate uncertain upload outcomes first to avoid duplicates.
 
 **Publish saved render** remains a **legacy Blender/Shorts recovery workflow**, not the new moral-story renderer. `engine.py`, `render_plan.py` and the Blender asset tools likewise retain their legacy behavior for existing packages; production now uses `moral_story.py` and `anime_renderer.py`. Old YouTube uploads are not modified or deleted.

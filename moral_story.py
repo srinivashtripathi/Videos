@@ -11,6 +11,7 @@ import re
 import subprocess
 
 import imageio_ffmpeg
+import requests
 
 MIN_DURATION = 420
 MAX_DURATION = 480
@@ -23,6 +24,8 @@ HAIR = ("short", "swept", "long", "bun")
 EYE_COLORS = ("brown", "teal", "amber", "violet")
 STORY_BEATS = ("hook", "goal", "obstacle", "choice", "consequence", "turn", "resolution", "moral")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+DEFAULT_KIMI_MODEL = "moonshotai/kimi-k3"
 VOICE_PROFILES = {
     "warm": ("hi-IN-MadhurNeural", "-8Hz", "-5%"),
     "clear": ("hi-IN-SwaraNeural", "+0Hz", "+0%"),
@@ -263,36 +266,55 @@ def assign_voice_profiles(data):
     return data
 
 
-def generate_story(topic):
-    import anthropic
-
-    key = os.environ.get("CLAUDE_API_KEY", "").strip()
+def request_story(prompt, output_budget):
+    key = os.environ.get("NVIDIA_API_KEY", "").strip()
     if not key:
-        raise RuntimeError("CLAUDE_API_KEY is required.")
-    client = anthropic.Anthropic(api_key=key, timeout=240, max_retries=1)
+        raise RuntimeError("NVIDIA_API_KEY is required for Kimi story generation.")
+    response = requests.post(
+        NVIDIA_CHAT_URL,
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        json={
+            "model": os.environ.get("NVIDIA_MODEL", DEFAULT_KIMI_MODEL),
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": output_budget,
+            "seed": 0,
+            "stream": False,
+            "reasoning_effort": "low",
+        },
+        timeout=(15, 240),
+    )
+    response.raise_for_status()
+    try:
+        body = response.json()
+        choice = body["choices"][0]
+        content = choice["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise RuntimeError("NVIDIA Kimi returned an unexpected chat-completions response.") from error
+    if not isinstance(content, str):
+        raise RuntimeError("NVIDIA Kimi returned a non-text story response.")
+    return content, choice.get("finish_reason"), body.get("usage", {}).get("completion_tokens", 0)
+
+
+def generate_story(topic):
+    if not os.environ.get("NVIDIA_API_KEY", "").strip():
+        raise RuntimeError("NVIDIA_API_KEY is required for Kimi story generation.")
     prompt = story_prompt(topic)
     output_budgets = (32768, 49152)
     for attempt in range(2):
         output_budget = output_budgets[attempt]
-        response = client.messages.create(
-            model=os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5"),
-            max_tokens=output_budget,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        raw = "\n".join(b.text for b in response.content if b.type == "text")
+        raw, finish_reason, output_tokens = request_story(prompt, output_budget)
         try:
-            if response.stop_reason == "max_tokens":
-                used = response.usage.output_tokens
+            if finish_reason in ("length", "max_tokens"):
                 raise ValueError(
-                    f"Claude response exceeded its {output_budget}-token output budget "
-                    f"(used {used} tokens)."
+                    f"Kimi response exceeded its {output_budget}-token output budget "
+                    f"(used {output_tokens} tokens)."
                 )
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
             return validate_story(assign_voice_profiles(json.loads(cleaned)))
         except (ValueError, TypeError) as error:
             if attempt:
-                raise RuntimeError("Claude failed the moral-story contract after two attempts.") from error
-            print(f"[Story] Invalid draft; one bounded rewrite: {error}", flush=True)
+                raise RuntimeError("Kimi failed the moral-story contract after two attempts.") from error
+            print(f"[Story] Invalid Kimi draft; one bounded rewrite: {error}", flush=True)
             prompt = story_prompt(topic) + f"\nThe previous draft failed validation: {error}. Correct this."
     raise AssertionError("Unreachable story generation state.")
 
@@ -472,7 +494,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-dir", type=Path, default=Path("moral_package"))
     parser.add_argument("--topic", default="")
-    parser.add_argument("--preview", action="store_true", help="Short deterministic story; no Claude or upload.")
+    parser.add_argument("--preview", action="store_true", help="Short deterministic story; no Kimi or upload.")
     parser.add_argument("--resume", action="store_true", help="Reuse saved story and matching narration.")
     args = parser.parse_args()
     asyncio.run(prepare(args.package_dir, args.topic, args.preview, args.resume))
