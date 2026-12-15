@@ -77,7 +77,7 @@ Save the printed refresh token and matching client credentials as the GitHub sec
 
 If Google returns `invalid_grant: Token has been expired or revoked`, a new authorization is required; retrying the same token cannot repair it. For an external OAuth consent app left in **Testing**, these refresh tokens normally expire after seven days. Configure the consent app for **Production** if appropriate, then run `python get_refresh_token.py` locally and replace `YOUTUBE_REFRESH_TOKEN` in GitHub Actions secrets. Keep `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` matched to that OAuth client. Never paste tokens into chat, issues, or source code.
 
-If rendering already succeeded and only `stitch-and-publish` failed at authorization, update the secret and choose **Re-run failed jobs** on that existing run while its one-day artifacts are available. This reuses the saved story, narration and rendered frames without another Claude call or Blender render. This recovery applies to a confirmed authorization rejection before upload; investigate any uncertain upload outcome before retrying to avoid duplicate videos.
+If rendering already succeeded and only `stitch-and-publish` failed at authorization, update the secret and use **Actions → Publish saved render → Run workflow** on `main`. Enter the original run ID and confirm that the video was not already uploaded. While its one-day artifacts are available, this reuses the saved story, narration and rendered frames with the current assembly/caption fixes, without another Claude call or Blender render. This recovery applies to a confirmed authorization rejection before upload; investigate any uncertain upload outcome before confirming to avoid duplicate videos. The recovery workflow checks authorization before assembly and never enables a schedule.
 
 Alternatively, download the `story-tellers-short` video artifact and the `render-package` metadata before they expire. With the three YouTube credentials set in your local environment, upload those saved files:
 
@@ -85,3 +85,5 @@ Alternatively, download the `story-tellers-short` video artifact and the `render
 python youtube_uploader.py --check-auth
 python youtube_uploader.py --video final_hindi_short.mp4 --metadata render_package/video_meta.json
 ```
+
+The upload flow uses the same OAuth/resumable-upload approach described by the [official YouTube API example](https://github.com/youtube/api-samples/blob/master/python/upload_video.py) and [tokland/youtube-upload](https://github.com/tokland/youtube-upload). A replacement AI provider or uploader cannot repair a revoked Google authorization.

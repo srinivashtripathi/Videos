@@ -1,0 +1,92 @@
+name: Publish saved render
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Run ID containing completed render-package and scene-frames artifacts'
+        required: true
+        type: string
+      confirm_not_uploaded:
+        description: 'I verified this video was not already uploaded to YouTube'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-saved-render-${{ inputs.source_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate recovery request
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CONFIRM_NOT_UPLOADED: ${{ inputs.confirm_not_uploaded }}
+        run: |
+          python -c "import os; value=os.environ['SOURCE_RUN_ID']; assert value.isdigit() and int(value)>0, 'source_run_id must be a positive numeric run ID'; assert os.environ['CONFIRM_NOT_UPLOADED']=='true', 'Check the source logs and confirm the video has not already uploaded before retrying'"
+
+      - name: Install upload dependencies
+        run: pip install google-api-python-client google-auth-httplib2 requests
+
+      - name: Check YouTube authorization before assembly
+        timeout-minutes: 3
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python youtube_uploader.py --check-auth
+
+      - name: Install assembly dependencies
+        timeout-minutes: 12
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            install -y --no-install-recommends ffmpeg imagemagick \
+            libcairo2-dev libpango1.0-dev pkg-config python3-dev fonts-noto-core
+          pip install -r requirements.txt
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: render-package
+          path: render_package
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scene-frames-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Assemble saved frames with current caption fixes
+        run: python assemble_render_package.py --package-dir render_package --frames-dir frames
+
+      - name: Upload video to YouTube (public)
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python youtube_uploader.py --metadata render_package/video_meta.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovered-short
+          path: final_hindi_short.mp4
+          if-no-files-found: ignore
+          retention-days: 1

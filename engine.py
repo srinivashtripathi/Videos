@@ -1853,6 +1853,7 @@ class Assembler:
         escaped_path = os.path.abspath(subtitle_path).replace("\\", "/")
         escaped_path = escaped_path.replace(":", "\\:").replace("'", "\\'")
         style = (
+            f"PlayResX={CANVAS_SIZE[0]},PlayResY={CANVAS_SIZE[1]},"
             "FontName=Noto Sans Devanagari,FontSize=48,PrimaryColour=&H00FFFFFF&,"
             "OutlineColour=&H80070B17&,BackColour=&HA0070B17&,BorderStyle=3,"
             "Outline=7,Shadow=0,Alignment=2,MarginL=90,MarginR=90,MarginV=260,WrapStyle=2"
