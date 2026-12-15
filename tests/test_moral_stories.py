@@ -547,15 +547,38 @@ class MoralStoryTests(unittest.TestCase):
     def test_production_never_downgrades_to_one_provider(self):
         with (
             patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen"}, clear=True),
-            patch("text_models.requests.post", return_value=SimpleNamespace(status_code=429)) as post,
+            patch("text_models.requests.post", return_value=SimpleNamespace(status_code=401)) as post,
         ):
             with self.assertRaisesRegex(RuntimeError, "KIMI_API_KEY"):
                 moral_story.generate_story("", require_both=True)
             post.assert_not_called()
             os.environ["KIMI_API_KEY"] = "nvapi-kimi"
-            with self.assertRaisesRegex(text_models.ModelError, "429"):
+            with self.assertRaisesRegex(text_models.ModelError, "401"):
                 moral_story.generate_story("", require_both=True)
             post.assert_called_once()
+
+    def test_transient_qwen_outline_error_retries_once_without_switching(self):
+        for failure in (SimpleNamespace(status_code=429), SimpleNamespace(status_code=503),
+                        text_models.requests.Timeout("timeout")):
+            with self.subTest(failure=failure), \
+                 patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+                 patch("text_models.requests.post", side_effect=[
+                     failure, self.completion("दो मित्र"),
+                     self.completion(json.dumps(production_story(), ensure_ascii=False)),
+                 ]) as post, patch("moral_story.time.sleep") as sleep:
+                moral_story.generate_story("garden", require_both=True)
+                self.assertEqual([call.kwargs["json"]["model"] for call in post.call_args_list],
+                                 ["qwen/qwen4-35b-a3b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"])
+                sleep.assert_called_once_with(3)
+
+    def test_repeated_transient_qwen_outline_error_stops_before_kimi(self):
+        with patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
+             patch("text_models.requests.post", return_value=SimpleNamespace(status_code=503)) as post, \
+             patch("moral_story.time.sleep") as sleep:
+            with self.assertRaisesRegex(text_models.ModelError, "503"):
+                moral_story.generate_story("garden", require_both=True)
+            self.assertEqual(post.call_count, 2)
+            sleep.assert_called_once_with(3)
 
     def test_permanent_kimi_http_error_is_not_retried(self):
         responses = [self.completion("दो मित्र"), SimpleNamespace(status_code=401, close=lambda: None)]

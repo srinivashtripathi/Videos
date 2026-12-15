@@ -97,6 +97,7 @@ class YouTubeUploaderTests(unittest.TestCase):
             video_path = Path(directory) / "short.mp4"
             video_path.write_bytes(b"video")
             metadata_path = Path(directory) / "video_meta.json"
+            receipt_path = Path(directory) / "receipt.json"
             metadata_path.write_text(
                 json.dumps(
                     {
@@ -118,8 +119,8 @@ class YouTubeUploaderTests(unittest.TestCase):
                 redirect_stdout(output),
             ):
                 build.return_value.videos.return_value.insert.return_value = request
-                result = upload_video(video_path, metadata_path, Path(directory) / "receipt.json", made_for_kids=True)
-                receipt = json.loads((Path(directory) / "receipt.json").read_text())
+                result = upload_video(video_path, metadata_path, receipt_path, made_for_kids=True)
+                receipt = json.loads(receipt_path.read_text())
 
         self.assertEqual(result, "video-id")
         self.assertEqual(
@@ -154,6 +155,123 @@ class YouTubeUploaderTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "receipt already exists"):
                         upload_video(video, metadata, receipt)
                     build.return_value.videos.return_value.insert.assert_called_once()
+
+    def test_default_receipts_distinguish_video_content_at_same_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video, metadata = root / "video.mp4", root / "meta.json"
+            video.write_bytes(b"video")
+            metadata.write_text(json.dumps({"youtube_title": "Title"}), encoding="utf-8")
+            request = Mock()
+            request.next_chunk.side_effect = [
+                (None, {"id": "first-video", "status": {"privacyStatus": "public"}}),
+                (None, {"id": "second-video", "status": {"privacyStatus": "public"}}),
+            ]
+
+            with (
+                patch("youtube_uploader.credentials_from_environment", return_value=object()),
+                patch("googleapiclient.discovery.build") as build,
+                patch("googleapiclient.http.MediaFileUpload"),
+                redirect_stdout(StringIO()),
+            ):
+                build.return_value.videos.return_value.insert.return_value = request
+                upload_video(video, metadata)
+                first_receipts = set(root.glob("sha256-*.upload.json"))
+                with self.assertRaisesRegex(RuntimeError, "receipt already exists"):
+                    upload_video(video, metadata)
+                video.write_bytes(b"different video")
+                upload_video(video, metadata)
+                all_receipts = set(root.glob("sha256-*.upload.json"))
+
+            self.assertEqual(len(first_receipts), 1)
+            self.assertEqual(len(all_receipts), 2)
+            self.assertFalse(video.with_suffix(".upload.json").exists())
+            self.assertEqual(request.next_chunk.call_count, 2)
+
+    def test_default_receipt_uses_episode_identity_when_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "moral_package"
+            package.mkdir()
+            video, metadata = root / "video.mp4", package / "meta.json"
+            episode_id = "0123456789abcdef0123456789abcdef"
+            video.write_bytes(b"video")
+            metadata.write_text(json.dumps({"youtube_title": "Title"}), encoding="utf-8")
+            (package / "episode_id.txt").write_text(episode_id, encoding="ascii")
+            request = Mock()
+            request.next_chunk.return_value = (
+                None, {"id": "video-id", "status": {"privacyStatus": "public"}},
+            )
+
+            with (
+                patch("youtube_uploader.credentials_from_environment", return_value=object()),
+                patch("googleapiclient.discovery.build") as build,
+                patch("googleapiclient.http.MediaFileUpload"),
+                redirect_stdout(StringIO()),
+            ):
+                build.return_value.videos.return_value.insert.return_value = request
+                upload_video(video, metadata)
+
+            receipt = root / f"episode-{episode_id}.upload.json"
+            self.assertEqual(json.loads(receipt.read_text())["episode_id"], episode_id)
+            self.assertFalse(video.with_suffix(".upload.json").exists())
+            renamed_video = root / "renamed.mp4"
+            renamed_video.write_bytes(b"video")
+            with self.assertRaisesRegex(RuntimeError, "receipt already exists"):
+                upload_video(renamed_video, metadata)
+            build.return_value.videos.return_value.insert.assert_called_once()
+
+    def test_new_episode_at_same_path_gets_a_distinct_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "moral_package"
+            package.mkdir()
+            video, metadata = root / "video.mp4", package / "meta.json"
+            identity_path = package / "episode_id.txt"
+            first_id = "0123456789abcdef0123456789abcdef"
+            second_id = "fedcba9876543210fedcba9876543210"
+            video.write_bytes(b"first episode")
+            metadata.write_text(json.dumps({"youtube_title": "Title"}), encoding="utf-8")
+            identity_path.write_text(first_id, encoding="ascii")
+            request = Mock()
+            request.next_chunk.side_effect = [
+                (None, {"id": "first-video", "status": {"privacyStatus": "public"}}),
+                (None, {"id": "second-video", "status": {"privacyStatus": "public"}}),
+            ]
+
+            with (
+                patch("youtube_uploader.credentials_from_environment", return_value=object()),
+                patch("googleapiclient.discovery.build") as build,
+                patch("googleapiclient.http.MediaFileUpload"),
+                redirect_stdout(StringIO()),
+            ):
+                build.return_value.videos.return_value.insert.return_value = request
+                upload_video(video, metadata)
+                video.write_bytes(b"second episode")
+                identity_path.write_text(second_id, encoding="ascii")
+                upload_video(video, metadata)
+
+            self.assertTrue((root / f"episode-{first_id}.upload.json").is_file())
+            self.assertTrue((root / f"episode-{second_id}.upload.json").is_file())
+            self.assertEqual(request.next_chunk.call_count, 2)
+
+    def test_legacy_receipt_blocks_identity_based_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "moral_package"
+            package.mkdir()
+            video, metadata = root / "video.mp4", package / "meta.json"
+            video.write_bytes(b"video")
+            metadata.write_text(json.dumps({"youtube_title": "Title"}), encoding="utf-8")
+            (package / "episode_id.txt").write_text(
+                "0123456789abcdef0123456789abcdef", encoding="ascii"
+            )
+            video.with_suffix(".upload.json").write_text(
+                json.dumps({"video_id": "old-video"}), encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "receipt already exists"):
+                upload_video(video, metadata)
 
     def test_credentials_use_scopes_granted_to_refresh_token(self):
         with patch.dict(

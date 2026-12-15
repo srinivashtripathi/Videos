@@ -1,7 +1,10 @@
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+
 
 def load_metadata(path: Path) -> dict:
     with path.open(encoding="utf-8") as metadata_file:
@@ -70,13 +73,41 @@ def check_auth() -> None:
     print("YouTube OAuth refresh succeeded.")
 
 
+def _stable_episode_id(metadata_path: Path) -> str | None:
+    identity_path = metadata_path.parent / "episode_id.txt"
+    if not identity_path.is_file():
+        return None
+    episode_id = identity_path.read_text(encoding="ascii").strip()
+    return episode_id if re.fullmatch(r"[0-9a-f]{32}", episode_id) else None
+
+
+def _receipt_identity(video_path: Path, metadata_path: Path) -> tuple[str, dict[str, str]]:
+    episode_id = _stable_episode_id(metadata_path)
+    if episode_id is not None:
+        return f"episode-{episode_id}", {"episode_id": episode_id}
+
+    digest = hashlib.sha256()
+    with video_path.open("rb") as video_file:
+        for chunk in iter(lambda: video_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    video_hash = digest.hexdigest()
+    return f"sha256-{video_hash}", {"video_sha256": video_hash}
+
+
 def upload_video(video_path: Path, metadata_path: Path, receipt_path: Path | None = None, *, made_for_kids: bool = False) -> str:
-    if receipt_path is None:
-        receipt_path = video_path.with_suffix(".upload.json")
+    receipt_metadata = {}
+    legacy_path = video_path.with_suffix(".upload.json")
     if not video_path.is_file():
         raise FileNotFoundError(f"Rendered video not found: {video_path}")
-    if receipt_path.exists():
-        raise RuntimeError(f"Upload receipt already exists at {receipt_path}; inspect it before retrying.")
+    if receipt_path is None and legacy_path.exists():
+        raise RuntimeError(f"Upload receipt already exists for {video_path}; inspect it before retrying.")
+    if receipt_path is None:
+        identity, receipt_metadata = _receipt_identity(video_path, metadata_path)
+        output_path = video_path.with_name(f"{identity}.upload.json")
+    else:
+        output_path = receipt_path
+    if output_path.exists():
+        raise RuntimeError(f"Upload receipt already exists for {video_path}; inspect it before retrying.")
 
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -106,7 +137,8 @@ def upload_video(video_path: Path, metadata_path: Path, receipt_path: Path | Non
     url = f"https://www.youtube.com/watch?v={video_id}"
     print(f"YouTube returned video ID: {video_id}; {url}. Do not re-upload without checking it.", flush=True)
     privacy = response.get("status", {}).get("privacyStatus")
-    receipt_path.write_text(json.dumps({"video_id": video_id, "url": url, "privacy_status": privacy}), encoding="utf-8")
+    receipt = {"video_id": video_id, "url": url, "privacy_status": privacy, **receipt_metadata}
+    output_path.write_text(json.dumps(receipt), encoding="utf-8")
     if privacy != "public":
         raise RuntimeError(f"YouTube returned privacy status {privacy!r} for {video_id}; inspect the existing video, not another upload.")
     print(f"Uploaded public YouTube video: {url}")

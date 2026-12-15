@@ -21,6 +21,7 @@ permissions:
 concurrency:
   group: anime-moral-production
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
@@ -123,6 +124,13 @@ jobs:
           )
           print(f"Verified saved episode: {duration:.2f} seconds. No story API or render was called.")
           PY
+      - name: Check YouTube authorization before recording upload attempt
+        timeout-minutes: 3
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python youtube_uploader.py --check-auth
       - name: Record upload attempt before contacting YouTube
         uses: actions/upload-artifact@v4
         with:

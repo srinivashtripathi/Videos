@@ -31,6 +31,7 @@ on:
 concurrency:
   group: anime-moral-production
   cancel-in-progress: false
+  queue: max
 
 jobs:
   check-qwen:
@@ -269,6 +270,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: youtube-publication-${{ steps.episode.outputs.episode_id }}
-          path: final_moral_story.upload.json
+          path: "*.upload.json"
           if-no-files-found: ignore
           retention-days: 90

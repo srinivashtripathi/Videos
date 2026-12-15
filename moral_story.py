@@ -436,12 +436,20 @@ def generate_story(topic, *, require_both=False, directory=None, resume_outline=
         print("[Story] Using saved Qwen outline for the storyboard.", flush=True)
     elif len(models) == 2:
         try:
-            outline = models[1].complete(
-                "Plan an original, gentle Hindi moral story for children aged 6-12. Give a hook, "
-                "two child characters, a dilemma, a clue, a choice and an earned ending in under "
-                f"120 Hindi words. No danger or violence. Use only settings from {LOCATIONS}. "
-                f"Optional premise (inspiration only): {topic}. Creative variation identifier: {variation}", 1024,
-            )
+            for attempt in range(2):
+                try:
+                    outline = models[1].complete(
+                        "Plan an original, gentle Hindi moral story for children aged 6-12. Give a hook, "
+                        "two child characters, a dilemma, a clue, a choice and an earned ending in under "
+                        f"120 Hindi words. No danger or violence. Use only settings from {LOCATIONS}. "
+                        f"Optional premise (inspiration only): {topic}. Creative variation identifier: {variation}", 1024,
+                    )
+                    break
+                except ModelError as error:
+                    if not require_both or not error.retryable or attempt:
+                        raise
+                    print(f"[Story] Qwen outline failed; one bounded retry: {error}", flush=True)
+                    time.sleep(3)
             if require_both and not re.search(r"[\u0900-\u097f]", outline):
                 raise ModelError("Qwen did not produce a Hindi outline.")
             if outline_path is not None and not cached:
