@@ -98,7 +98,6 @@ jobs:
           QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
           QWEN_MODEL: ${{ vars.QWEN_MODEL }}
           KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-          KIMI_MODEL: ${{ vars.KIMI_MODEL }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
           TOPIC: ${{ inputs.custom_prompt }}
@@ -245,4 +244,12 @@ jobs:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json
+        run: python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json --made-for-kids
+      - name: Save YouTube upload receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-upload-receipt
+          path: final_moral_story.upload.json
+          if-no-files-found: ignore
+          retention-days: 90

@@ -26,7 +26,7 @@ This is limited animation, not diffusion-generated video. The short preview uses
 - **custom_prompt**: optional moral-story premise; blank lets the models invent a dilemma. The old trend/science crawler is not used.
 - **preview**: makes a short narrated, deterministic example with no story API call and **no YouTube upload**. This still calls Edge TTS. The duration minimum intentionally does not apply to previews.
 - **publish**: enabled by default for full episodes. Turn it off to test a complete long-form episode as a downloadable artifact without YouTube authorization or upload. This does not bypass the production duration checks or writing/TTS calls. Scheduled full episodes continue to publish.
-- **recovery_run_id**: optionally reuse a previous run's `moral-package`, including its saved story and matching narration. Match the original preview setting. For production recovery, check the prior upload and enable **confirm_not_uploaded**. Never recover a video that already uploaded successfully.
+- **recovery_run_id**: optionally reuse a previous run's `moral-package`, including its saved story and matching narration. If only the outline was saved, use the same custom prompt to resume Kimi without paying for another outline. Match the original preview setting. For production recovery, check the prior upload and enable **confirm_not_uploaded**. Never recover a video that already uploaded successfully.
 
 The existing twice-daily schedule is retained: **08:00 and 20:00 UTC**, or **13:30 and 01:30 IST**, cron `0 8,20 * * *`. GitHub may delay starts. Production runs upload **publicly**, as previously configured; preview runs never upload. Workflow concurrency prevents scheduled/manual runs from interrupting each other.
 
@@ -41,17 +41,17 @@ Configure these in **Settings → Secrets and variables → Actions**:
 | Secret | Purpose |
 | --- | --- |
 | `QWEN_API_KEY` | Alibaba Cloud Model Studio (Singapore) or an NVIDIA NIM key for Qwen |
-| `KIMI_API_KEY` | Moonshot international or an NVIDIA NIM key for Kimi |
-| `NVIDIA_API_KEY` | Existing NVIDIA NIM key for Kimi when `KIMI_API_KEY` is unset |
+| `KIMI_API_KEY` | NVIDIA NIM key for Kimi (preferred when set) |
+| `NVIDIA_API_KEY` | NVIDIA NIM key for Kimi when `KIMI_API_KEY` is not an NVIDIA key |
 | `YOUTUBE_CLIENT_ID` | Google OAuth client ID |
 | `YOUTUBE_CLIENT_SECRET` | Matching client secret |
 | `YOUTUBE_REFRESH_TOKEN` | Refresh token with `youtube.upload` scope |
 
-Use fresh, unexposed keys for both providers. NVIDIA keys beginning with `nvapi-` go to NVIDIA, not Alibaba Cloud or Moonshot. Other `QWEN_API_KEY` and `KIMI_API_KEY` values must be for DashScope Singapore and Moonshot international respectively. Do not use keys for unrelated gateways. Optional Actions variables: `QWEN_MODEL` (default `qwen-plus`, or `qwen/qwen4-35b-a3b` on NVIDIA), `KIMI_MODEL` (`kimi-k3` on Moonshot) and `NVIDIA_MODEL` (`moonshotai/kimi-k3.1-pro` on NVIDIA). Use model IDs enabled for your account. If NVIDIA retires an endpoint (HTTP 410), check its [live model list](https://integrate.api.nvidia.com/v1/models) and update the matching variable.
+Use fresh, unexposed keys for both providers. NVIDIA keys beginning with `nvapi-` go to NVIDIA, not Alibaba Cloud. A non-NVIDIA `QWEN_API_KEY` must be for DashScope Singapore; `KIMI_API_KEY`, if used for Kimi, must be an NVIDIA key. Kimi always uses NVIDIA, preferring an NVIDIA `KIMI_API_KEY` over `NVIDIA_API_KEY`. Optional Actions variables: `QWEN_MODEL` (default `qwen-plus`, or `qwen/qwen4-35b-a3b` on NVIDIA) and `NVIDIA_MODEL` (`moonshotai/kimi-k3.1-pro`). Use model IDs enabled for your account. If NVIDIA retires an endpoint (HTTP 410), check its [live model list](https://integrate.api.nvidia.com/v1/models) and update the matching variable.
 
 The legacy Blender path also uses Kimi for script drafts and Qwen for topic selection, refinement, repair and duration calibration. With one configured provider it handles both roles. Neither pipeline requires Claude or the Anthropic SDK. The optional **Check Gemini API** workflow remains a diagnostic only.
 
-The workflow changes the **content niche and new video metadata**, not your channel's name, About text, banner, audience designation or existing uploads. Update those in YouTube Studio if desired. Suggested About text: "Original Hindi moral stories about honesty, kindness and life's difficult choices, told through anime-inspired animated fiction." Set the channel/video audience truthfully in Studio; family-friendly moral stories are not automatically "made for kids." The uploader continues to use the account's existing audience configuration.
+The workflow changes the **content niche and new video metadata**, not your channel's name, About text, banner or existing uploads. Update those in YouTube Studio if desired. Suggested About text: "Original Hindi moral stories about honesty, kindness and life's difficult choices, told through anime-inspired animated fiction." New uploads are declared made for kids because this pipeline explicitly targets children ages 6-12; review channel settings and the content's actual audience in YouTube Studio.
 
 Descriptions disclose fictional stories, AI writing, synthetic narration and limited animation. New titles/tags no longer advertise #Shorts or 3D CGI. No named artist/studio style is requested. The workflow installs FFmpeg from the pinned `imageio-ffmpeg` Python wheel and uses a bundled Noto Sans Devanagari font for captions; it does not depend on Ubuntu apt mirrors or a separate `ffprobe` binary.
 
@@ -78,7 +78,7 @@ python anime_renderer.py --assemble
 The first command renders only scene 1; assembly requires **all** scenes. The workflow performs this loop through its scene matrix. Output: `final_moral_story.mp4`. Upload explicitly with:
 
 ```shell
-python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json
+python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json --made-for-kids
 ```
 
 To try the visual style without story APIs or uploading, use a fresh package:
@@ -100,6 +100,6 @@ Enable YouTube Data API v3 and configure an OAuth client. With the downloaded cl
 
 If Google returns `invalid_grant`, refresh authorization with the matching client and update the secret. External OAuth consent apps left in Testing commonly receive refresh tokens that expire after seven days. Configure Production if appropriate. `python youtube_uploader.py --check-auth` tests refresh without uploading.
 
-For the new pipeline, save the `anime-moral-story` final artifact and `moral-package` metadata. If only uploading failed with a confirmed authorization rejection, upload the saved files after fixing authorization, without calling story APIs or rendering again. Investigate uncertain upload outcomes first to avoid duplicates.
+For the new pipeline, save the `anime-moral-story` final artifact and `moral-package` metadata. A returned YouTube video ID is logged and saved in the `youtube-upload-receipt` artifact, even if YouTube does not confirm public visibility. Check the receipt and channel before any retry; if a video already exists, use `python youtube_uploader.py --publish-video-id VIDEO_ID` instead of uploading again. An upload with no returned ID can still have an uncertain outcome. If only uploading failed with a confirmed authorization rejection, upload the saved files after fixing authorization, without calling story APIs or rendering again.
 
 **Publish saved render** remains a **legacy Blender/Shorts recovery workflow**, not the new moral-story renderer. `engine.py`, `render_plan.py` and the Blender asset tools likewise retain their legacy behavior for existing packages; production now uses `moral_story.py` and `anime_renderer.py`. Old YouTube uploads are not modified or deleted.

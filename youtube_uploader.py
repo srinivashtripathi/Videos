@@ -30,10 +30,10 @@ def load_metadata(path: Path) -> dict:
     }
 
 
-def make_video_body(metadata: dict) -> dict:
+def make_video_body(metadata: dict, made_for_kids: bool = False) -> dict:
     return {
         "snippet": metadata,
-        "status": {"privacyStatus": "public"},
+        "status": {"privacyStatus": "public", **({"selfDeclaredMadeForKids": True} if made_for_kids else {})},
     }
 
 
@@ -70,9 +70,13 @@ def check_auth() -> None:
     print("YouTube OAuth refresh succeeded.")
 
 
-def upload_video(video_path: Path, metadata_path: Path) -> str:
+def upload_video(video_path: Path, metadata_path: Path, receipt_path: Path | None = None, *, made_for_kids: bool = False) -> str:
+    if receipt_path is None:
+        receipt_path = video_path.with_suffix(".upload.json")
     if not video_path.is_file():
         raise FileNotFoundError(f"Rendered video not found: {video_path}")
+    if receipt_path.exists():
+        raise RuntimeError(f"Upload receipt already exists at {receipt_path}; inspect it before retrying.")
 
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -81,7 +85,7 @@ def upload_video(video_path: Path, metadata_path: Path) -> str:
     youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
     request = youtube.videos().insert(
         part="snippet,status",
-        body=make_video_body(load_metadata(metadata_path)),
+        body=make_video_body(load_metadata(metadata_path), made_for_kids=made_for_kids),
         media_body=MediaFileUpload(
             str(video_path),
             mimetype="video/mp4",
@@ -98,8 +102,14 @@ def upload_video(video_path: Path, metadata_path: Path) -> str:
 
     video_id = response.get("id")
     if not video_id:
-        raise RuntimeError("YouTube upload completed without returning a video ID.")
-    print(f"Uploaded public YouTube video: https://www.youtube.com/watch?v={video_id}")
+        raise RuntimeError("YouTube upload returned no video ID; check the channel before retrying.")
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    print(f"YouTube returned video ID: {video_id}; {url}. Do not re-upload without checking it.", flush=True)
+    privacy = response.get("status", {}).get("privacyStatus")
+    receipt_path.write_text(json.dumps({"video_id": video_id, "url": url, "privacy_status": privacy}), encoding="utf-8")
+    if privacy != "public":
+        raise RuntimeError(f"YouTube returned privacy status {privacy!r} for {video_id}; inspect the existing video, not another upload.")
+    print(f"Uploaded public YouTube video: {url}")
     return video_id
 
 
@@ -110,10 +120,12 @@ def publish_video(video_id: str) -> str:
     from googleapiclient.discovery import build
 
     youtube = build("youtube", "v3", credentials=credentials_from_environment(), cache_discovery=False)
-    youtube.videos().update(
+    response = youtube.videos().update(
         part="status",
         body={"id": video_id, "status": {"privacyStatus": "public"}},
     ).execute()
+    if response.get("status", {}).get("privacyStatus") != "public":
+        raise RuntimeError(f"YouTube did not confirm public visibility for {video_id}; inspect the existing video.")
     print(f"Set YouTube video to public: https://www.youtube.com/watch?v={video_id}")
     return video_id
 
@@ -122,6 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description="Upload videos to YouTube publicly.")
     parser.add_argument("--video", type=Path, default=Path("final_hindi_short.mp4"))
     parser.add_argument("--metadata", type=Path, default=Path("video_meta.json"))
+    parser.add_argument("--made-for-kids", action="store_true", help="Declare child-directed content.")
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument(
         "--check-auth",
@@ -138,7 +151,7 @@ def main():
     elif args.publish_video_id:
         publish_video(args.publish_video_id)
     else:
-        upload_video(args.video, args.metadata)
+        upload_video(args.video, args.metadata, made_for_kids=args.made_for_kids)
 
 
 if __name__ == "__main__":

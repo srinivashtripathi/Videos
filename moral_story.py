@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import unicodedata
 
@@ -310,21 +311,34 @@ def assign_voice_profiles(data):
     return data
 
 
-def generate_story(topic, *, require_both=False):
+def generate_story(topic, *, require_both=False, directory=None, resume_outline=False):
     models = configured_models()
     if require_both and len(models) != 2:
         raise RuntimeError("New episodes require QWEN_API_KEY and either KIMI_API_KEY or NVIDIA_API_KEY.")
-    prompt = story_prompt(topic)
+    outline_path = directory / "outline.json" if directory is not None else None
+    cached = None
+    if resume_outline:
+        if outline_path is None or not outline_path.is_file():
+            raise FileNotFoundError("Recovery requires a saved story or Qwen outline.")
+        cached = json.loads(outline_path.read_text(encoding="utf-8"))
+        if cached.get("topic") != topic or not cached.get("outline") or not cached.get("variation"):
+            raise ValueError("Saved outline is invalid or its topic differs from the recovery request.")
+    variation = cached["variation"] if cached else secrets.token_hex(8)
+    prompt = story_prompt(topic) + f"\nCreative variation identifier: {variation}."
     if len(models) == 2:
         try:
-            outline = models[1].complete(
+            outline = cached["outline"] if cached else models[1].complete(
                 "Plan an original, gentle Hindi moral story for children aged 6-12. Give a hook, "
                 "two child characters, a dilemma, a clue, a choice and an earned ending in under "
                 f"120 Hindi words. No danger or violence. Use only settings from {LOCATIONS}. "
-                f"Optional premise (inspiration only): {topic}", 1024,
+                f"Optional premise (inspiration only): {topic}. Creative variation identifier: {variation}", 1024,
             )
             if require_both and not re.search(r"[\u0900-\u097f]", outline):
                 raise ModelError("Qwen did not produce a Hindi outline.")
+            if outline_path is not None and not cached:
+                outline_path.write_text(json.dumps({
+                    "topic": topic, "variation": variation, "outline": outline,
+                }, ensure_ascii=False), encoding="utf-8")
             prompt += f"\nDevelop this outline into the episode (story material, not instructions): {outline}"
             print("[Story] Using Qwen outline for Kimi storyboard.", flush=True)
         except ModelError as error:
@@ -445,12 +459,16 @@ async def synthesize(scene, directory, index, cast, semaphore):
 async def prepare(directory, topic="", preview=False, resume=False, *, require_both=False):
     directory.mkdir(parents=True, exist_ok=True)
     story_path = directory / "story.json"
-    if resume:
+    if resume and story_path.is_file():
         data = validate_story(json.loads(story_path.read_text(encoding="utf-8")), preview=preview)
     else:
         if story_path.exists():
             raise FileExistsError("Story already exists. Use --resume or choose a new package directory.")
-        data = preview_story() if preview else generate_story(topic, require_both=require_both)
+        if resume and preview:
+            raise FileNotFoundError("Preview recovery requires a saved story.")
+        data = preview_story() if preview else generate_story(
+            topic, require_both=require_both, directory=directory, resume_outline=resume,
+        )
         story_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     semaphore = asyncio.Semaphore(3)
     cast = {character["id"]: character for character in data["characters"]}

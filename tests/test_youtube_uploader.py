@@ -86,10 +86,10 @@ class YouTubeUploaderTests(unittest.TestCase):
 
     def test_video_body_uses_public_visibility(self):
         body = make_video_body(
-            {"title": "Short #Shorts", "description": "Description", "tags": ["shorts"]}
+            {"title": "Short #Shorts", "description": "Description", "tags": ["shorts"]}, made_for_kids=True
         )
 
-        self.assertEqual(body["status"], {"privacyStatus": "public"})
+        self.assertEqual(body["status"], {"privacyStatus": "public", "selfDeclaredMadeForKids": True})
         self.assertEqual(body["snippet"]["title"], "Short #Shorts")
 
     def test_upload_sends_public_status_and_reports_public_visibility(self):
@@ -108,7 +108,7 @@ class YouTubeUploaderTests(unittest.TestCase):
                 encoding="utf-8",
             )
             request = Mock()
-            request.next_chunk.return_value = (None, {"id": "video-id"})
+            request.next_chunk.return_value = (None, {"id": "video-id", "status": {"privacyStatus": "public"}})
             output = StringIO()
 
             with (
@@ -118,15 +118,42 @@ class YouTubeUploaderTests(unittest.TestCase):
                 redirect_stdout(output),
             ):
                 build.return_value.videos.return_value.insert.return_value = request
-                result = upload_video(video_path, metadata_path)
+                result = upload_video(video_path, metadata_path, Path(directory) / "receipt.json", made_for_kids=True)
+                receipt = json.loads((Path(directory) / "receipt.json").read_text())
 
         self.assertEqual(result, "video-id")
         self.assertEqual(
             build.return_value.videos.return_value.insert.call_args.kwargs["body"]["status"],
-            {"privacyStatus": "public"},
+            {"privacyStatus": "public", "selfDeclaredMadeForKids": True},
         )
         request.next_chunk.assert_called_once_with(num_retries=5)
+        self.assertEqual(receipt["video_id"], "video-id")
+        self.assertEqual(receipt["privacy_status"], "public")
         self.assertIn("Uploaded public YouTube video", output.getvalue())
+
+    def test_unconfirmed_visibility_saves_receipt_and_blocks_repeat_upload(self):
+        for privacy in ("private", None):
+            with self.subTest(privacy=privacy), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                video, metadata, receipt = root / "video.mp4", root / "meta.json", root / "receipt.json"
+                video.write_bytes(b"video")
+                metadata.write_text(json.dumps({"youtube_title": "Title"}), encoding="utf-8")
+                with (
+                    patch("youtube_uploader.credentials_from_environment", return_value=object()),
+                    patch("googleapiclient.discovery.build") as build,
+                    patch("googleapiclient.http.MediaFileUpload"),
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    build.return_value.videos.return_value.insert.return_value.next_chunk.return_value = (
+                        None, {"id": "video-id", "status": {"privacyStatus": privacy}},
+                    )
+                    with self.assertRaisesRegex(RuntimeError, "privacy status"):
+                        upload_video(video, metadata, receipt)
+                    self.assertEqual(json.loads(receipt.read_text())["video_id"], "video-id")
+                    self.assertIn("video-id", output.getvalue())
+                    with self.assertRaisesRegex(RuntimeError, "receipt already exists"):
+                        upload_video(video, metadata, receipt)
+                    build.return_value.videos.return_value.insert.assert_called_once()
 
     def test_credentials_use_scopes_granted_to_refresh_token(self):
         with patch.dict(
@@ -146,12 +173,26 @@ class YouTubeUploaderTests(unittest.TestCase):
             patch("youtube_uploader.credentials_from_environment", return_value=object()),
             patch("googleapiclient.discovery.build") as build,
         ):
+            build.return_value.videos.return_value.update.return_value.execute.return_value = {
+                "status": {"privacyStatus": "public"},
+            }
             publish_video("video-id")
 
         build.return_value.videos.return_value.update.assert_called_once_with(
             part="status",
             body={"id": "video-id", "status": {"privacyStatus": "public"}},
         )
+
+    def test_publish_video_rejects_unconfirmed_visibility(self):
+        with (
+            patch("youtube_uploader.credentials_from_environment", return_value=object()),
+            patch("googleapiclient.discovery.build") as build,
+        ):
+            build.return_value.videos.return_value.update.return_value.execute.return_value = {
+                "status": {"privacyStatus": "private"},
+            }
+            with self.assertRaisesRegex(RuntimeError, "did not confirm public"):
+                publish_video("video-id")
 
     def test_load_metadata_normalizes_fields_for_youtube_api(self):
         with tempfile.TemporaryDirectory() as directory:

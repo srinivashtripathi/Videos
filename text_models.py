@@ -1,19 +1,79 @@
 """OpenAI-compatible Qwen and Kimi text generation for both video pipelines."""
 
 from dataclasses import dataclass, field
+import json
 import os
 import re
+import time
 
 import requests
 
 
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-MOONSHOT_URL = "https://api.moonshot.ai/v1/chat/completions"
 DASHSCOPE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
 
 
 class ModelError(RuntimeError):
     """A provider could not return a complete text response."""
+
+
+def read_kimi_stream(response, label, max_tokens, deadline):
+    content = []
+    finish_reason = None
+    done = False
+    size = 0
+    event = []
+
+    def consume(lines):
+        nonlocal finish_reason, done, size
+        data = "\n".join(lines)
+        if data == "[DONE]":
+            done = True
+            return
+        try:
+            body = json.loads(data)
+            if body.get("error"):
+                raise ModelError(f"{label}: stream reported an error")
+            choices = body["choices"]
+            if not choices:
+                return
+            choice = choices[0]
+            fragment = choice.get("delta", {}).get("content")
+            if fragment is not None:
+                if not isinstance(fragment, str):
+                    raise ValueError("invalid content")
+                size += len(fragment)
+                if size > 8_000_000:
+                    raise ModelError(f"{label}: streamed response exceeded size limit")
+                content.append(fragment)
+            if choice.get("finish_reason") is not None:
+                finish_reason = choice["finish_reason"]
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise ModelError(f"{label}: malformed stream event") from None
+
+    for line in response.iter_lines(decode_unicode=False):
+        if time.monotonic() > deadline:
+            raise ModelError(f"{label}: stream exceeded time limit")
+        if isinstance(line, bytes):
+            line = line.decode("utf-8")
+        if not line:
+            if event:
+                consume(event)
+                event = []
+            if done:
+                break
+        elif line.startswith("data:"):
+            event.append(line[5:].lstrip(" "))
+    if event and not done:
+        consume(event)
+    if finish_reason in ("length", "max_tokens"):
+        raise ModelError(f"{label}: truncated at {max_tokens} tokens")
+    if not done or finish_reason != "stop":
+        raise ModelError(f"{label}: incomplete stream")
+    result = "".join(content).strip()
+    if not result:
+        raise ModelError(f"{label}: missing text")
+    return result
 
 
 @dataclass(frozen=True)
@@ -24,11 +84,12 @@ class TextModel:
     key: str = field(repr=False)
 
     def complete(self, prompt, max_tokens):
+        streaming = self.name == "Kimi" and self.url == NVIDIA_URL
         payload = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
-            "stream": False,
+            "stream": streaming,
         }
         if self.url == DASHSCOPE_URL:
             payload.update(enable_thinking=False, max_tokens=min(max_tokens, 32768))
@@ -39,15 +100,23 @@ class TextModel:
 
         label = f"{self.name} ({self.model})"
         print(f"[Text] Requesting {label}", flush=True)
+        deadline = time.monotonic() + 540
         try:
             response = requests.post(
                 self.url, headers={"Authorization": f"Bearer {self.key}", "Accept": "application/json"},
-                json=payload, timeout=(15, 240), allow_redirects=False,
+                json=payload, timeout=(15, 240), allow_redirects=False, stream=streaming,
             )
+            if response.status_code != 200:
+                if streaming:
+                    response.close()
+                raise ModelError(f"{label}: HTTP {response.status_code}")
+            if streaming:
+                try:
+                    return read_kimi_stream(response, label, payload["max_tokens"], deadline)
+                finally:
+                    response.close()
         except requests.RequestException as error:
             raise ModelError(f"{label}: {type(error).__name__}") from None
-        if response.status_code != 200:
-            raise ModelError(f"{label}: HTTP {response.status_code}")
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") in ("length", "max_tokens"):
@@ -71,10 +140,11 @@ def qwen_model():
 
 
 def kimi_model():
-    key = os.getenv("KIMI_API_KEY", "").strip()
-    if key and not key.startswith("nvapi-"):
-        return TextModel("Kimi", MOONSHOT_URL, os.getenv("KIMI_MODEL") or "kimi-k3", key)
-    key = key or os.getenv("NVIDIA_API_KEY", "").strip()
+    kimi_key = os.getenv("KIMI_API_KEY", "").strip()
+    key = kimi_key if kimi_key.startswith("nvapi-") else os.getenv("NVIDIA_API_KEY", "").strip()
+    if not key:
+        if kimi_key:
+            raise RuntimeError("KIMI_API_KEY must be an NVIDIA NIM key; set NVIDIA_API_KEY instead.")
     if key:
         return TextModel("Kimi", NVIDIA_URL, os.getenv("NVIDIA_MODEL") or "moonshotai/kimi-k3.1-pro", key)
     return None

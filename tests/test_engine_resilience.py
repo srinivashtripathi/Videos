@@ -13,7 +13,7 @@ import engine
 
 class EngineResilienceTests(unittest.IsolatedAsyncioTestCase):
     def test_api_safeguards_route_writing_to_kimi_and_editing_to_qwen(self):
-        with patch.dict(os.environ, {"KIMI_API_KEY": "sk-kimi", "QWEN_API_KEY": "sk-qwen"}, clear=True):
+        with patch.dict(os.environ, {"KIMI_API_KEY": "nvapi-kimi", "QWEN_API_KEY": "sk-qwen"}, clear=True):
             safeguards = engine.APISafeguardManager()
 
         self.assertEqual(safeguards.writer.name, "Kimi")

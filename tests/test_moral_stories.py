@@ -103,10 +103,9 @@ class MoralStoryTests(unittest.TestCase):
                           "message": {"content": json.dumps(story, ensure_ascii=False)}}],
              "usage": {"completion_tokens": 12000}},
         ]
-        responses = [
-            SimpleNamespace(status_code=200, json=lambda body=body: body)
-            for body in bodies
-        ]
+        responses = [self.stream_response(body["choices"][0]["message"]["content"],
+                                          body["choices"][0]["finish_reason"])
+                     for body in bodies]
         with patch.object(text_models.requests, "post", side_effect=responses) as post, patch.dict(
             os.environ, {"NVIDIA_API_KEY": "test-key"}, clear=True,
         ):
@@ -117,7 +116,8 @@ class MoralStoryTests(unittest.TestCase):
         calls = [call.kwargs["json"] for call in post.call_args_list]
         self.assertEqual([call["max_tokens"] for call in calls], [32768, 49152])
         self.assertEqual(calls[0]["model"], "moonshotai/kimi-k3.1-pro")
-        self.assertFalse(calls[0]["stream"])
+        self.assertTrue(calls[0]["stream"])
+        self.assertEqual(calls[0]["reasoning_effort"], "low")
 
     def test_story_generation_requires_a_secret_before_network_access(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(
@@ -129,24 +129,83 @@ class MoralStoryTests(unittest.TestCase):
 
     @staticmethod
     def completion(text):
-        return SimpleNamespace(status_code=200, json=lambda: {"choices": [{"message": {"content": text}}]})
+        response = MoralStoryTests.stream_response(text)
+        response.json = lambda: {"choices": [{"message": {"content": text}}]}
+        return response
+
+    @staticmethod
+    def stream_response(text, finish_reason="stop"):
+        events = [
+            {"choices": [{"delta": {"reasoning_content": "private reasoning"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": text}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": finish_reason}]},
+        ]
+        lines = [line for event in events for line in ("data: " + json.dumps(event), "")]
+        lines.extend(["data: [DONE]", ""])
+        return SimpleNamespace(status_code=200, iter_lines=lambda **kwargs: iter(lines), close=lambda: None)
+
+    def test_kimi_rejects_incomplete_or_failed_streams(self):
+        cases = [
+            ['data: {"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}', ""],
+            ['data: {"error":{"message":"unavailable"}}', ""],
+            ['data: not-json', ""],
+            ['data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}]}', ""],
+        ]
+        for lines in cases:
+            with self.subTest(lines=lines), self.assertRaises(text_models.ModelError):
+                text_models.read_kimi_stream(
+                    SimpleNamespace(iter_lines=lambda **kwargs: iter(lines)),
+                    "Kimi", 100, float("inf"),
+                )
+
+    def test_failed_kimi_draft_can_resume_saved_outline_without_another_qwen_call(self):
+        qwen = SimpleNamespace(name="Qwen", complete=unittest.mock.Mock(return_value="दो दोस्त और एक बगीचा"))
+        kimi = SimpleNamespace(name="Kimi", complete=unittest.mock.Mock(side_effect=text_models.ModelError("HTTP 503")))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch("moral_story.configured_models", return_value=[kimi, qwen]):
+                with self.assertRaisesRegex(RuntimeError, "503"):
+                    moral_story.generate_story("garden", require_both=True, directory=path)
+                saved = json.loads((path / "outline.json").read_text(encoding="utf-8"))
+                kimi.complete.side_effect = None
+                kimi.complete.return_value = json.dumps(production_story(), ensure_ascii=False)
+                moral_story.generate_story("garden", require_both=True, directory=path, resume_outline=True)
+                self.assertEqual(qwen.complete.call_count, 1)
+                self.assertIn(saved["variation"], kimi.complete.call_args.args[0])
+                with self.assertRaisesRegex(ValueError, "topic differs"):
+                    moral_story.generate_story("other", require_both=True, directory=path, resume_outline=True)
 
     def test_qwen_outline_guides_kimi_and_qwen_recovers_invalid_draft(self):
         responses = [
             self.completion("A lost basket"), self.completion("[]"),
             self.completion(json.dumps(production_story())),
         ]
-        with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "KIMI_API_KEY": "sk-kimi"}, clear=True), \
+        with patch.dict(os.environ, {"QWEN_API_KEY": "sk-qwen", "KIMI_API_KEY": "nvapi-kimi"}, clear=True), \
              patch("text_models.requests.post", side_effect=responses) as post:
             story = moral_story.generate_story("Sharing")
         self.assertEqual(len(story["scenes"]), 32)
         plan, draft, retry = post.call_args_list
         self.assertEqual(plan.args[0], text_models.DASHSCOPE_URL)
-        self.assertEqual(draft.args[0], text_models.MOONSHOT_URL)
+        self.assertEqual(draft.args[0], text_models.NVIDIA_URL)
         self.assertIn("A lost basket", draft.kwargs["json"]["messages"][0]["content"])
         self.assertEqual(retry.args[0], text_models.DASHSCOPE_URL)
         self.assertIn("failed validation", retry.kwargs["json"]["messages"][0]["content"])
         self.assertEqual(retry.kwargs["headers"]["Authorization"], "Bearer sk-qwen")
+
+    def test_kimi_uses_nvidia_key_and_never_routes_to_moonshot(self):
+        with patch.dict(os.environ, {
+            "NVIDIA_API_KEY": "nvidia-key", "KIMI_API_KEY": "sk-moonshot",
+            "KIMI_MODEL": "other-model",
+        }, clear=True):
+            model = text_models.kimi_model()
+        self.assertEqual(model.url, text_models.NVIDIA_URL)
+        self.assertEqual(model.model, "moonshotai/kimi-k3.1-pro")
+        self.assertEqual(model.key, "nvidia-key")
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "other", "KIMI_API_KEY": "nvapi-kimi"}, clear=True):
+            self.assertEqual(text_models.kimi_model().key, "nvapi-kimi")
+        with patch.dict(os.environ, {"KIMI_API_KEY": "sk-moonshot"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "NVIDIA NIM"):
+                text_models.kimi_model()
 
     def test_qwen_only_writes_directly_using_nvidia_key(self):
         with patch.dict(os.environ, {"QWEN_API_KEY": "nvapi-test"}, clear=True), \
