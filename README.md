@@ -1,89 +1,64 @@
-# Anime-inspired Hindi Moral Stories
+# Local Stickman Comedy Shorts
 
-The production niche is **original fictional Hindi moral stories**, not science Shorts. Claude writes a complete dilemma, escalating consequences, a difficult choice, a believable resolution and an earned moral. Each episode has **32 narrated scenes, 2-4 consistent characters and at least three story locations**. Narration targets roughly 7-9 minutes at normal speaking speed.
+Generates two-person 2D vector comedy Shorts entirely with local script inference, dual-voice speech synthesis, SVG/Chromium rendering, and FFmpeg. No external AI API, GPU, Blender, Manim, Three.js, Kaggle, or Vast.ai is used.
 
-**Every production episode must have 366-600 seconds of measured narration** (more than six minutes). Word counts are only a drafting guide. Both preparation and final assembly enforce duration; an undersized story is rejected before upload, never extended using repeated footage, duplicate narration or silent padding. Final encoding can add up to two seconds of frame/audio rounding.
+## Pipeline
 
-## What the animation actually is
+1. `scripts/local_llm.py` downloads and caches a quantized Qwen3 GGUF, then generates a dialogue and YouTube metadata on CPU through `llama-cpp-python`.
+2. `scripts/build_comic_short.py` synthesizes left/right voices with `edge-tts`, computes PCM lip-sync amplitudes, and creates chunked captions and `subs.srt`.
+3. `engines/comic_dialogue_renderer.py` renders 1080×1920 SVG scenes at 30 FPS using Playwright/Chromium and FFmpeg.
+4. `youtube_uploader.py` uploads the video with its title, description, and tags, requests **public** visibility, and attempts to attach the SRT as native captions.
 
-The default is **original anime-inspired limited 2D cutout animation**, at 1280x720 landscape and 24 fps output from 12 fps animation. It uses cel-colored characters, angular hair, expressive eyes, facial emotions, blinking, narration-amplitude mouth movement for talking poses, gestures, walking, prop exchanges, camera cuts and slow camera movement. Clothing and hair remain consistent for each character within a story.
+Generated `video_meta.json`, `subs.srt`, and `final_short.mp4` are local artifacts and are not committed. A topic is added to `used_topics.json` after rendering; the scheduled workflow commits it only after a successful public upload.
 
-Supported settings are village, market, forest, home, river and field, with day/sunset/night and rain. Available props are coins, seeds, books, lanterns and baskets. Claude must storyboard within these capabilities rather than promise unrenderable fights, crowds, creatures or arbitrary locations. Roles/names are narrative; they do not create unlimited costume designs. Original drawing code produces the art; there is no image-generation subscription or external image download.
+## Local setup
 
-**This is not full hand-drawn anime, a diffusion video model, professional studio animation or a guarantee of premium visual quality.** The short preview shows the actual style. This change replaces the single 3D presenter in production, rather than relabeling it "anime." Blender, Eevee, Workbench, Manim and LaTeX are not used by the new production route. The previous Cycles renderer remains available in the repository for legacy packages.
+Requires Python 3.11+, FFmpeg on `PATH`, and enough RAM/disk for the selected model. Edge TTS and Hugging Face model downloads require internet access; script inference itself is local.
 
-## Scheduled and manual runs
-
-**Actions → Anime Moral Stories → Run workflow**:
-
-- **custom_prompt**: optional moral-story premise; blank lets Claude invent a dilemma. The old trend/science crawler is not used.
-- **preview**: makes a short narrated, deterministic example with no Claude call and **no YouTube upload**. This still calls Edge TTS. The duration minimum intentionally does not apply to previews.
-- **publish**: enabled by default for full episodes. Turn it off to test a complete long-form episode as a downloadable artifact without uploading. This does not bypass the production duration checks or Claude/TTS calls. Scheduled full episodes continue to publish.
-- **recovery_run_id**: optionally reuse a previous run's `moral-package`, including its saved story and matching narration. Match the original preview setting. For production recovery, check the prior upload and enable **confirm_not_uploaded**. Never recover a video that already uploaded successfully.
-
-The existing twice-daily schedule is retained: **08:00 and 20:00 UTC**, or **13:30 and 01:30 IST**, cron `0 8,20 * * *`. GitHub may delay starts. Production runs upload **publicly**, as previously configured; preview runs never upload. Workflow concurrency prevents scheduled/manual runs from interrupting each other.
-
-Preparation checks YouTube OAuth before spending Claude credits. Claude gets at most two story attempts, with one SDK retry for transient requests. Narration is generated at normal speed per scene, with actual word timings, bounded retries and three concurrent TTS requests. Saved narration is reused only when its text, voice and rate fingerprint match. A failed/incomplete story package is retained for recovery; an invalid/too-short package cannot reach publishing.
-
-Up to twenty lightweight scene workers run concurrently (32 scene jobs total), subject to your account's available concurrency. They render directly into compressed H.264 clips without storing thousands of JPEG artifacts. Each scene is limited to ten minutes of rendering. Assembly checks every clip, requires audio and landscape resolution, fully decodes the final file and verifies measured length before publishing. Stories/audio and final episodes have three-day retention; intermediate clips have one-day retention. Rendering/API/network/YouTube failures remain possible; inspect failures rather than blindly rerunning uploads. Monitor your GitHub Actions minutes, storage and Claude spending.
-
-## Required secrets and channel setup
-
-Configure these in **Settings → Secrets and variables → Actions**:
-
-| Secret | Purpose |
-| --- | --- |
-| `CLAUDE_API_KEY` | Original moral-story scripts and storyboards |
-| `YOUTUBE_CLIENT_ID` | Google OAuth client ID |
-| `YOUTUBE_CLIENT_SECRET` | Matching client secret |
-| `YOUTUBE_REFRESH_TOKEN` | Refresh token with `youtube.upload` scope |
-
-No Gemini, Pollinations, NVIDIA or paid image/video model is used. The existing optional **Check Gemini API** workflow remains a diagnostic only, not a production dependency.
-
-The workflow changes the **content niche and new video metadata**, not your channel's name, About text, banner, audience designation or existing uploads. Update those in YouTube Studio if desired. Suggested About text: "Original Hindi moral stories about honesty, kindness and life's difficult choices, told through anime-inspired animated fiction." Set the channel/video audience truthfully in Studio; family-friendly moral stories are not automatically "made for kids." The uploader continues to use the account's existing audience configuration.
-
-Descriptions disclose fictional stories, AI writing, synthetic narration and limited 2D animation. New titles/tags no longer advertise #Shorts or 3D CGI. Characters and drawings are original; no named artist/studio style is requested.
-
-## Local use
-
-Install Python 3.11+, FFmpeg/ffprobe with libass, **Noto Sans Devanagari** and:
-
-```shell
-pip install -r requirements-moral.txt
-python moral_story.py --topic "An honest farmer must choose between easy money and a friend's trust"
+```powershell
+python -m pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+python -m pip install -r requirements.txt
+python -m playwright install chromium
+python scripts/build_comic_short.py --lang hi --theme red_car_sunset --llm-preset 4b
 ```
 
-Set `CLAUDE_API_KEY` in the environment first. The default output is `moral_package`; choose a fresh directory or explicitly pass `--resume` to reuse/edit a saved story and avoid another Claude call. If narration is outside 366-600 seconds, revise `story.json` with substantive story development and resume; only changed scenes are resynthesized. No artificial slowing, silence padding or looping is used to meet length.
+Use `--llm-preset 1.7b` for lower-memory machines. Set `LOCAL_LLM_PATH` to use an existing GGUF instead of downloading one. `--script-json path/to/plan.json` bypasses the LLM for a hand-written storyboard and does not update `used_topics.json`. `--no-captions` disables burned-in captions but still writes the SRT.
 
-Render each index from 1 through the package's scene count, then assemble:
+Models:
 
-```shell
-python anime_renderer.py --scene-index 1
-python anime_renderer.py --assemble
+| Preset | Model | Approximate download |
+| --- | --- | --- |
+| `4b` (default) | `unsloth/Qwen3-4B-Instruct-2507-GGUF` / `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` | 2.5 GB |
+| `1.7b` | `bartowski/Qwen_Qwen3-1.7B-GGUF` / `Qwen_Qwen3-1.7B-Q4_K_M.gguf` | 1.1 GB |
+
+GGUF models are cached in the Hugging Face cache and ignored by Git. Do not commit them.
+
+## Automatic public YouTube publishing
+
+`.github/workflows/daily_comic_shorts.yml` runs at **10:00 AM and 7:00 PM IST** and supports manual dispatch. It always requests `privacyStatus: public`, verifies the returned visibility, then commits the used topic. It does not publish if rendering fails, authorization fails, or YouTube returns a different visibility.
+
+Add these GitHub Actions secrets:
+
+- `YOUTUBE_CLIENT_ID`
+- `YOUTUBE_CLIENT_SECRET`
+- `YOUTUBE_REFRESH_TOKEN`
+
+To authorize locally, put the OAuth desktop client's `client_secret.json` in the repository root (it is ignored) and run `python get_refresh_token.py`. Store the resulting token in GitHub Secrets. Native `captions.insert` requires `https://www.googleapis.com/auth/youtube.force-ssl`; without it, the video still publishes publicly with burned-in captions and the workflow reports that native CC upload was skipped.
+
+Unaudited Google Cloud API projects created after July 28, 2020 may have uploads forced to private by YouTube. The uploader detects this and fails rather than reporting a public success. Complete YouTube's API audit if needed. YouTube classifies eligible vertical uploads up to three minutes long as Shorts.
+
+To make an existing unlisted upload public without uploading a duplicate:
+
+```powershell
+python youtube_uploader.py --publish-video-id VIDEO_ID
 ```
 
-The first command renders only scene 1; assembly requires **all** scenes. The workflow performs this loop through its scene matrix. Output: `final_moral_story.mp4`. Upload explicitly with:
+Upload receipts (`sha256-*.upload.json`) protect against repeating an upload after an uncertain result. Inspect a receipt and the channel before retrying.
 
-```shell
-python youtube_uploader.py --video final_moral_story.mp4 --metadata moral_package/video_meta.json
+## Tests
+
+```powershell
+python -m unittest discover -s tests -v
 ```
 
-To try the visual style without Claude or uploading:
-
-```shell
-python moral_story.py --preview
-python anime_renderer.py --scene-index 1
-python anime_renderer.py --scene-index 2
-python anime_renderer.py --scene-index 3
-python anime_renderer.py --assemble
-```
-
-## YouTube authorization and recovery
-
-Enable YouTube Data API v3 and configure an OAuth client. With the downloaded client configuration saved as git-ignored `client_secret.json`, run `python get_refresh_token.py`; store its refresh token and matching client credentials in GitHub Secrets. Never share credentials in chat or commit them.
-
-If Google returns `invalid_grant`, refresh authorization with the matching client and update the secret. External OAuth consent apps left in Testing commonly receive refresh tokens that expire after seven days. Configure Production if appropriate. `python youtube_uploader.py --check-auth` tests refresh without uploading.
-
-For the new pipeline, save the `anime-moral-story` final artifact and `moral-package` metadata. If only uploading failed with a confirmed authorization rejection, upload the saved files after fixing authorization, without calling Claude or rendering again. Investigate uncertain upload outcomes first to avoid duplicates.
-
-**Publish saved render** remains a **legacy Blender/Shorts recovery workflow**, not the new moral-story renderer. `engine.py`, `render_plan.py` and the Blender asset tools likewise retain their legacy behavior for existing packages; production now uses `moral_story.py` and `anime_renderer.py`. Old YouTube uploads are not modified or deleted.
+Tests use mocked inference and speech synthesis. They do not download a model or upload to YouTube.

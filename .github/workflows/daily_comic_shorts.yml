@@ -1,0 +1,102 @@
+name: Daily Local-LLM Stickman Shorts (Zero AI API)
+
+on:
+  schedule:
+    - cron: '30 4 * * *'   # 10:00 AM IST
+    - cron: '30 13 * * *'  # 7:00 PM IST
+  workflow_dispatch:
+    inputs:
+      language:
+        description: Dialogue language
+        required: true
+        type: choice
+        options: [hi, en]
+        default: hi
+      theme:
+        description: Stickman setting
+        required: true
+        type: choice
+        options: [red_car_sunset, cafe_booth]
+        default: red_car_sunset
+      llm_preset:
+        description: Local Qwen3 model size (1.7b for lower-memory runners)
+        required: true
+        type: choice
+        options: ['4b', '1.7b']
+        default: '4b'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-comic-public-youtube
+  cancel-in-progress: false
+
+jobs:
+  local-llm-stickman-youtube:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SHORT_LANGUAGE: ${{ inputs.language || 'hi' }}
+      COMIC_THEME: ${{ inputs.theme || 'red_car_sunset' }}
+      LOCAL_LLM_PRESET: ${{ inputs.llm_preset || '4b' }}
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
+      YOUTUBE_PRIVACY_STATUS: public
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Restore embedded LLM and Chromium
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/huggingface
+            ~/.cache/ms-playwright
+          key: comic-${{ env.LOCAL_LLM_PRESET }}-${{ hashFiles('requirements.txt', '.github/workflows/daily_comic_shorts.yml') }}
+          restore-keys: comic-${{ env.LOCAL_LLM_PRESET }}-
+      - name: Install FFmpeg and CPU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Verify YouTube authorization
+        run: python youtube_uploader.py --check-auth
+      - name: Generate local script, voices, vector video, and captions
+        run: python scripts/build_comic_short.py
+      - name: Validate generated deliverables
+        run: |
+          test -s final_short.mp4
+          test -s subs.srt
+          test -s video_meta.json
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of json final_short.mp4
+      - name: Publish publicly to YouTube and attach SRT
+        run: python youtube_uploader.py --privacy public
+      - name: Save topic only after successful public publishing
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add used_topics.json
+          git diff --cached --quiet || git commit -m "chore: record published stickman topic"
+          git push
+      - name: Upload run diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stickman-${{ github.run_id }}
+          path: |
+            final_short.mp4
+            subs.srt
+            video_meta.json
+            sha256-*.upload.json
+          if-no-files-found: error
+          retention-days: 7
