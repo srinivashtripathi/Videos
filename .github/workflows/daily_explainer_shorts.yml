@@ -1,0 +1,123 @@
+name: Daily 3D Science Explainer Shorts
+
+on:
+  schedule:
+    - cron: '30 4 * * *'   # 10:00 AM IST
+    - cron: '30 13 * * *'  # 7:00 PM IST
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: 'Topic to render (mdi_inhaler, earth_seasons, cell_biology, or "rotate" for sequential)'
+        required: true
+        type: choice
+        options: [mdi_inhaler, earth_seasons, cell_biology, rotate]
+        default: rotate
+      language:
+        description: Narration language
+        required: true
+        type: choice
+        options: [en]
+        default: en
+      blender_samples:
+        description: Cycles samples (higher = better quality, slower)
+        required: true
+        type: choice
+        options: ['32', '64', '128']
+        default: '64'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-3d-explainer-youtube
+  cancel-in-progress: false
+
+jobs:
+  render-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      EXPLAINER_LANGUAGE: ${{ inputs.language || 'en' }}
+      YOUTUBE_PRIVACY_STATUS: public
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Install Blender (specific version for consistency)
+        run: |
+          # Blender 4.2 LTS
+          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+          tar -xf blender-4.2.3-linux-x64.tar.xz
+          echo "$PWD/blender-4.2.3-linux-x64" >> $GITHUB_PATH
+
+      - name: Verify YouTube authorization
+        run: python youtube_uploader.py --check-auth
+
+      - name: Determine topic
+        id: topic
+        run: |
+          if [ "${{ inputs.topic }}" = "rotate" ]; then
+            # Simple rotation based on day of year
+            day=$(date +%j)
+            topics=("mdi_inhaler" "earth_seasons" "cell_biology")
+            idx=$((day % 3))
+            echo "topic=${topics[$idx]}" >> $GITHUB_OUTPUT
+          else
+            echo "topic=${{ inputs.topic }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Generate assets, render, and build video
+        run: |
+          python scripts/build_explainer_short.py \
+            --topic ${{ steps.topic.outputs.topic }} \
+            --lang ${{ inputs.language }} \
+            --blender-samples ${{ inputs.blender_samples }} \
+            --out final_${{ steps.topic.outputs.topic }}.mp4
+
+      - name: Validate generated deliverables
+        run: |
+          test -s final_${{ steps.topic.outputs.topic }}.mp4
+          test -s subs.srt
+          test -s video_meta.json
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of json final_${{ steps.topic.outputs.topic }}.mp4
+
+      - name: Publish publicly to YouTube and attach SRT
+        run: python youtube_uploader.py --privacy public
+
+      - name: Save topic only after successful public publishing
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add used_topics.json
+          git diff --cached --quiet || git commit -m "chore: record published 3D explainer topic"
+          git push
+
+      - name: Upload run diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: explainer-${{ github.run_id }}-${{ steps.topic.outputs.topic }}
+          path: |
+            final_*.mp4
+            subs.srt
+            video_meta.json
+            sha256-*.upload.json
+            build_explainer/render/*_frames/frame_*.png
+          if-no-files-found: error
+          retention-days: 7

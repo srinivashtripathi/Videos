@@ -1,0 +1,112 @@
+{
+  "episode_id": "mdi_inhaler",
+  "title": "How a Metered-Dose Inhaler Works",
+  "aspect": [9, 16],
+  "fps": 30,
+  "assets": [
+    {
+      "id": "inhaler",
+      "uri": "assets/inhaler/inhaler.glb",
+      "parts": {
+        "canister": "Canister",
+        "actuator": "Actuator",
+        "nozzle": "Nozzle",
+        "mouthpiece": "Mouthpiece",
+        "cap": "Cap",
+        "propellant_chamber": "PropellantChamber",
+        "metering_valve": "MeteringValve",
+        "dip_tube": "DipTube"
+      },
+      "license_id": "procedural-cc0"
+    }
+  ],
+  "beats": [
+    {
+      "id": "intro",
+      "start": 0,
+      "duration": 3,
+      "narration": "A metered-dose inhaler delivers medicine as a fine mist. Let's see what's inside.",
+      "claim_ids": ["mdi-components"],
+      "actions": [
+        {"type": "show", "target": "inhaler"},
+        {"type": "label", "anchor": "canister", "text": "Medicine canister"},
+        {"type": "label", "anchor": "mouthpiece", "text": "Mouthpiece"},
+        {"type": "label", "anchor": "cap", "text": "Cap"}
+      ]
+    },
+    {
+      "id": "explode",
+      "start": 3,
+      "duration": 4,
+      "narration": "The canister holds medicine under pressure with a metering valve that releases a precise dose.",
+      "claim_ids": ["mdi-pressurized-canister", "mdi-components"],
+      "actions": [
+        {"type": "explode", "target": "inhaler", "parts": ["canister", "actuator", "mouthpiece"]},
+        {"type": "highlight", "target": "inhaler", "parts": ["propellant_chamber", "metering_valve"]},
+        {"type": "label", "anchor": "propellant_chamber", "text": "Propellant + medicine"},
+        {"type": "label", "anchor": "metering_valve", "text": "Metering valve"}
+      ]
+    },
+    {
+      "id": "cutaway_actuation",
+      "start": 7,
+      "duration": 5,
+      "narration": "Pressing the actuator opens the valve. Propellant pushes medicine up the dip tube and out the nozzle.",
+      "claim_ids": ["mdi-pressurized-canister"],
+      "actions": [
+        {"type": "cutaway", "target": "inhaler", "plane": "sagittal", "parts": ["actuator", "canister"]},
+        {"type": "particle_path", "from": "dip_tube", "to": "nozzle", "target": "inhaler"},
+        {"type": "camera", "preset": "nozzle_closeup"},
+        {"type": "label", "anchor": "dip_tube", "text": "Dip tube"},
+        {"type": "label", "anchor": "nozzle", "text": "Nozzle"}
+      ]
+    },
+    {
+      "id": "spray_delivery",
+      "start": 12,
+      "duration": 5,
+      "narration": "As you breathe in slowly, press once. The mist forms and travels into your airways.",
+      "claim_ids": ["mdi-actuation-inhalation"],
+      "actions": [
+        {"type": "particle_path", "from": "nozzle", "to": "mouthpiece", "target": "inhaler"},
+        {"type": "move", "target": "inhaler", "parts": ["mouthpiece"], "position": [0, 2, -1]},
+        {"type": "camera", "preset": "mouthpiece_view"},
+        {"type": "label", "anchor": "mouthpiece", "text": "Mouthpiece seal"}
+      ]
+    },
+    {
+      "id": "hold_breath",
+      "start": 17,
+      "duration": 4,
+      "narration": "Hold your breath for 10 seconds. This lets the medicine reach deep into your lungs.",
+      "claim_ids": ["mdi-hold-breath"],
+      "actions": [
+        {"type": "particle_path", "from": "mouthpiece", "to": "lungs", "target": "inhaler"},
+        {"type": "camera", "preset": "lungs_view"},
+        {"type": "label", "text": "Medicine reaches deep lung tissue", "anchor": "lungs"}
+      ]
+    },
+    {
+      "id": "not_dry_powder",
+      "start": 21,
+      "duration": 3,
+      "narration": "This is a metered-dose inhaler. Dry-powder inhalers work differently.",
+      "claim_ids": ["mdi-not-dry-powder"],
+      "actions": [
+        {"type": "show", "target": "inhaler"},
+        {"type": "label", "text": "MDI ≠ Dry powder", "anchor": "inhaler"}
+      ]
+    },
+    {
+      "id": "outro",
+      "start": 24,
+      "duration": 4,
+      "narration": "Shake before use. Replace when empty. Follow your doctor's instructions.",
+      "claim_ids": ["mdi-shake-before-use"],
+      "actions": [
+        {"type": "camera", "preset": "wide"},
+        {"type": "label", "text": "Shake 10-15 times before each use", "anchor": "inhaler"}
+      ]
+    }
+  ]
+}

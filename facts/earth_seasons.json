@@ -1,0 +1,55 @@
+{
+  "topic_id": "earth_seasons",
+  "title": "Why Earth Has Seasons",
+  "niche": "space",
+  "description": "Earth's axial tilt causes seasons as the planet orbits the Sun, changing the angle and duration of sunlight on each hemisphere.",
+  "sources": [
+    {
+      "claim_id": "earth-axial-tilt",
+      "text": "Earth's axis is tilted about 23.5 degrees relative to its orbital plane around the Sun.",
+      "source_url": "https://solarsystem.nasa.gov/planets/earth/in-depth/",
+      "source_title": "Earth - In Depth",
+      "publisher": "NASA Solar System Exploration",
+      "source_review_date": "2023-11-07",
+      "retrieved_at": "2026-12-18",
+      "scope": "Earth's axial tilt value"
+    },
+    {
+      "claim_id": "seasons-tilt-not-distance",
+      "text": "Seasons are caused by Earth's tilt, not its distance from the Sun. Earth is actually closest to the Sun (perihelion) in early January.",
+      "source_url": "https://spaceplace.nasa.gov/seasons/en/",
+      "source_title": "What Causes the Seasons?",
+      "publisher": "NASA Space Place",
+      "source_review_date": "2023-10-18",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "summer-solstice",
+      "text": "Around June 21, the Northern Hemisphere tilts toward the Sun, receiving more direct sunlight and longer days - summer solstice.",
+      "source_url": "https://spaceplace.nasa.gov/seasons/en/",
+      "source_title": "What Causes the Seasons?",
+      "publisher": "NASA Space Place",
+      "source_review_date": "2023-10-18",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "winter-solstice",
+      "text": "Around December 21, the Northern Hemisphere tilts away from the Sun, receiving less direct sunlight and shorter days - winter solstice.",
+      "source_url": "https://spaceplace.nasa.gov/seasons/en/",
+      "source_title": "What Causes the Seasons?",
+      "publisher": "NASA Space Place",
+      "source_review_date": "2023-10-18",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "equinoxes",
+      "text": "Around March 20 and September 22, the tilt is sideways to the Sun, giving roughly equal day and night worldwide - the equinoxes.",
+      "source_url": "https://spaceplace.nasa.gov/seasons/en/",
+      "source_title": "What Causes the Seasons?",
+      "publisher": "NASA Space Place",
+      "source_review_date": "2023-10-18",
+      "retrieved_at": "2026-12-18"
+    }
+  ],
+  "disclaimer": "This animation simplifies orbital mechanics for educational clarity. Actual orbits are elliptical, not perfectly circular as shown."
+}

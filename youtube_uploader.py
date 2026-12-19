@@ -34,11 +34,16 @@ def load_metadata(path: Path) -> dict:
     return {"title": title, "description": description, "tags": tags}
 
 
-def make_video_body(metadata: dict, privacy_status: str = "public", language: str = "hi") -> dict:
+def make_video_body(metadata: dict, privacy_status: str = "public", language: str = "en") -> dict:
     if privacy_status not in {"public", "private", "unlisted"}:
         raise ValueError("privacy_status must be public, private, or unlisted.")
     return {
-        "snippet": {**metadata, "categoryId": "23", "defaultLanguage": language, "defaultAudioLanguage": language},
+        "snippet": {
+            **metadata,
+            "categoryId": "27",  # Education
+            "defaultLanguage": language,
+            "defaultAudioLanguage": language,
+        },
         "status": {"privacyStatus": privacy_status, "selfDeclaredMadeForKids": False},
     }
 
@@ -50,9 +55,11 @@ def credentials_from_environment():
         raise RuntimeError(f"Missing required YouTube secrets: {', '.join(missing)}")
     from google.oauth2.credentials import Credentials
     return Credentials(
-        token=None, refresh_token=os.environ["YOUTUBE_REFRESH_TOKEN"].strip(),
+        token=None,
+        refresh_token=os.environ["YOUTUBE_REFRESH_TOKEN"].strip(),
         token_uri="https://oauth2.googleapis.com/token",
-        client_id=os.environ["YOUTUBE_CLIENT_ID"].strip(), client_secret=os.environ["YOUTUBE_CLIENT_SECRET"].strip(),
+        client_id=os.environ["YOUTUBE_CLIENT_ID"].strip(),
+        client_secret=os.environ["YOUTUBE_CLIENT_SECRET"].strip(),
     )
 
 
@@ -65,7 +72,8 @@ def check_auth() -> None:
     except RefreshError as exc:
         raise RuntimeError(
             "YouTube authorization failed. Run python get_refresh_token.py with the matching OAuth client, "
-            "then replace YOUTUBE_REFRESH_TOKEN in GitHub Actions secrets. Include youtube.force-ssl for native captions."
+            "then replace YOUTUBE_REFRESH_TOKEN in GitHub Actions secrets. The token must include youtube.force-ssl "
+            "to attach native captions."
         ) from exc
     print("YouTube OAuth refresh succeeded.")
 
@@ -88,12 +96,16 @@ def attach_captions(youtube, video_id: str, srt_path: Path, language: str) -> bo
     try:
         youtube.captions().insert(
             part="snippet",
-            body={"snippet": {"videoId": video_id, "language": language, "name": "Hindi" if language == "hi" else "English", "isDraft": False}},
+            body={"snippet": {
+                "videoId": video_id, "language": language,
+                "name": "English" if language == "en" else language, "isDraft": False,
+            }},
             media_body=MediaFileUpload(str(srt_path), mimetype="application/octet-stream"),
         ).execute()
     except HttpError as exc:
         print(
-            f"[YouTube] Native captions skipped ({exc.resp.status}). Reauthorize with youtube.force-ssl; the video remains public.",
+            f"[YouTube] Native captions skipped ({exc.resp.status}). Reauthorize with "
+            "https://www.googleapis.com/auth/youtube.force-ssl; the video remains public.",
             flush=True,
         )
         return False
@@ -101,7 +113,13 @@ def attach_captions(youtube, video_id: str, srt_path: Path, language: str) -> bo
     return True
 
 
-def upload_video(video_path: Path, metadata_path: Path = Path("video_meta.json"), receipt_path: Path | None = None, *, privacy_status: str = "public") -> str:
+def upload_video(
+    video_path: Path,
+    metadata_path: Path = Path("video_meta.json"),
+    receipt_path: Path | None = None,
+    *,
+    privacy_status: str = "public",
+) -> str:
     if not video_path.is_file():
         raise FileNotFoundError(f"Rendered video not found: {video_path}")
     default_receipt, video_hash = _receipt_path(video_path)
@@ -110,12 +128,14 @@ def upload_video(video_path: Path, metadata_path: Path = Path("video_meta.json")
         raise RuntimeError(f"Upload receipt already exists for {video_path}; inspect it before retrying.")
     raw_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata = load_metadata(metadata_path)
-    language = raw_metadata.get("language", "hi")
+    language = raw_metadata.get("language", "en")
+
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
     youtube = build("youtube", "v3", credentials=credentials_from_environment(), cache_discovery=False)
     request = youtube.videos().insert(
-        part="snippet,status", body=make_video_body(metadata, privacy_status=privacy_status, language=language),
+        part="snippet,status",
+        body=make_video_body(metadata, privacy_status=privacy_status, language=language),
         media_body=MediaFileUpload(str(video_path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True),
     )
     print(f"[YouTube] Uploading '{metadata['title']}' as {privacy_status}...", flush=True)
@@ -147,7 +167,9 @@ def publish_video(video_id: str) -> str:
         raise ValueError("A YouTube video ID is required.")
     from googleapiclient.discovery import build
     youtube = build("youtube", "v3", credentials=credentials_from_environment(), cache_discovery=False)
-    response = youtube.videos().update(part="status", body={"id": video_id, "status": {"privacyStatus": "public"}}).execute()
+    response = youtube.videos().update(
+        part="status", body={"id": video_id, "status": {"privacyStatus": "public"}},
+    ).execute()
     if response.get("status", {}).get("privacyStatus") != "public":
         raise RuntimeError(f"YouTube did not confirm public visibility for {video_id}.")
     print(f"[YouTube] Set existing video to public: https://www.youtube.com/watch?v={video_id}")
@@ -155,7 +177,7 @@ def publish_video(video_id: str) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Upload a stickman Short and its timed captions to YouTube.")
+    parser = argparse.ArgumentParser(description="Upload a 3D explainer Short and its timed captions to YouTube.")
     parser.add_argument("--video", type=Path, default=None, help="Defaults to video_file in video_meta.json")
     parser.add_argument("--metadata", type=Path, default=Path("video_meta.json"))
     parser.add_argument("--privacy", choices=["public", "private", "unlisted"], default=os.getenv("YOUTUBE_PRIVACY_STATUS", "public"))
@@ -169,7 +191,7 @@ def main() -> None:
         publish_video(args.publish_video_id)
     else:
         raw_metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
-        video = args.video or Path(raw_metadata.get("video_file", "final_short.mp4"))
+        video = args.video or Path(raw_metadata.get("video_file", f"final_{raw_metadata.get('topic_id', 'explainer')}.mp4"))
         upload_video(video, args.metadata, privacy_status=args.privacy)
 
 

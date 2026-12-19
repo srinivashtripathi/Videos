@@ -1,0 +1,64 @@
+{
+  "topic_id": "mdi_inhaler",
+  "title": "How a Metered-Dose Inhaler Works",
+  "niche": "biology",
+  "description": "Mechanism of a metered-dose inhaler (MDI): canister, propellant, metering valve, actuator, and aerosol delivery to airways.",
+  "sources": [
+    {
+      "claim_id": "mdi-components",
+      "text": "Typical metered-dose inhalers have a mouthpiece, a cap, and a medicine canister under pressure.",
+      "source_url": "https://medlineplus.gov/ency/patientinstructions/000041.htm",
+      "source_title": "How to use an inhaler - no spacer",
+      "publisher": "MedlinePlus",
+      "source_review_date": "2026-02-27",
+      "retrieved_at": "2026-12-18",
+      "scope": "metered-dose inhaler (MDI), not dry-powder inhaler"
+    },
+    {
+      "claim_id": "mdi-pressurized-canister",
+      "text": "The medicine in the canister is under pressure.",
+      "source_url": "https://medlineplus.gov/ency/patientinstructions/000041.htm",
+      "source_title": "How to use an inhaler - no spacer",
+      "publisher": "MedlinePlus",
+      "source_review_date": "2026-02-27",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "mdi-actuation-inhalation",
+      "text": "As you start to slowly breathe in through your mouth, press down on the inhaler one time. Keep breathing in slowly, as deeply as you can.",
+      "source_url": "https://medlineplus.gov/ency/patientinstructions/000041.htm",
+      "source_title": "How to use an inhaler - no spacer",
+      "publisher": "MedlinePlus",
+      "source_review_date": "2026-02-27",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "mdi-hold-breath",
+      "text": "Hold your breath as you slowly count to 10. This lets the medicine reach deep into your lungs.",
+      "source_url": "https://medlineplus.gov/ency/patientinstructions/000041.htm",
+      "source_title": "How to use an inhaler - no spacer",
+      "publisher": "MedlinePlus",
+      "source_review_date": "2026-02-27",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "mdi-not-dry-powder",
+      "text": "The instructions below are not for dry powder inhalers. They have different instructions.",
+      "source_url": "https://medlineplus.gov/ency/patientinstructions/000041.htm",
+      "source_title": "How to use an inhaler - no spacer",
+      "publisher": "MedlinePlus",
+      "source_review_date": "2026-02-27",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "mdi-shake-before-use",
+      "text": "Shake the inhaler hard 10 to 15 times before each use.",
+      "source_url": "https://medlineplus.gov/ency/patientinstructions/000041.htm",
+      "source_title": "How to use an inhaler - no spacer",
+      "publisher": "MedlinePlus",
+      "source_review_date": "2026-02-27",
+      "retrieved_at": "2026-12-18"
+    }
+  ],
+  "disclaimer": "This animation is an educational simplification. It does not replace medical instructions. Consult your healthcare provider for proper inhaler technique and treatment."
+}

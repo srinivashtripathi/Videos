@@ -1,0 +1,124 @@
+{
+  "episode_id": "cell_biology",
+  "title": "Inside a Human Cell: Organelles at Work",
+  "aspect": [9, 16],
+  "fps": 30,
+  "assets": [
+    {
+      "id": "cell",
+      "uri": "assets/cell_biology/cell.glb",
+      "parts": {
+        "cell_membrane": "CellMembrane",
+        "cytoplasm": "Cytoplasm",
+        "nucleus": "Nucleus",
+        "nuclear_envelope": "NuclearEnvelope",
+        "nucleolus": "Nucleolus",
+        "dna": "DNA",
+        "rough_er": "RoughER",
+        "ribosomes": "Ribosomes",
+        "smooth_er": "SmoothER",
+        "golgi": "Golgi",
+        "vesicles": "Vesicles",
+        "mitochondria": "Mitochondria",
+        "lysosomes": "Lysosomes",
+        "atp": "ATP"
+      },
+      "license_id": "procedural-cc0"
+    }
+  ],
+  "beats": [
+    {
+      "id": "intro",
+      "start": 0,
+      "duration": 3,
+      "narration": "Every human cell is a microscopic factory. Let's explore the key organelles.",
+      "claim_ids": [],
+      "actions": [
+        {"type": "show", "target": "cell", "parts": ["cell_membrane", "cytoplasm"]},
+        {"type": "label", "anchor": "cell_membrane", "text": "Cell membrane"},
+        {"type": "label", "anchor": "cytoplasm", "text": "Cytoplasm"}
+      ]
+    },
+    {
+      "id": "nucleus",
+      "start": 3,
+      "duration": 5,
+      "narration": "The nucleus holds your DNA - the instruction manual for building and running the cell.",
+      "claim_ids": ["cell-nucleus-dna"],
+      "actions": [
+        {"type": "show", "target": "cell", "parts": ["nucleus", "nuclear_envelope", "nucleolus", "dna"]},
+        {"type": "cutaway", "target": "cell", "plane": "transverse", "parts": ["nucleus"]},
+        {"type": "label", "anchor": "nucleus", "text": "Nucleus"},
+        {"type": "label", "anchor": "dna", "text": "DNA (chromosomes)"},
+        {"type": "label", "anchor": "nucleolus", "text": "Nucleolus (makes ribosomes)"}
+      ]
+    },
+    {
+      "id": "rough_er",
+      "start": 8,
+      "duration": 5,
+      "narration": "Ribosomes on the rough ER build proteins for export or the cell membrane.",
+      "claim_ids": ["rough-er-protein-synthesis"],
+      "actions": [
+        {"type": "show", "target": "cell", "parts": ["rough_er", "ribosomes"]},
+        {"type": "highlight", "target": "cell", "parts": ["ribosomes"]},
+        {"type": "particle_path", "from": "ribosomes", "to": "rough_er", "target": "cell"},
+        {"type": "label", "anchor": "rough_er", "text": "Rough ER"},
+        {"type": "label", "anchor": "ribosomes", "text": "Ribosomes making proteins"}
+      ]
+    },
+    {
+      "id": "golgi",
+      "start": 13,
+      "duration": 5,
+      "narration": "The Golgi apparatus modifies, sorts, and packages proteins into vesicles for delivery.",
+      "claim_ids": ["golgi-modification-sorting"],
+      "actions": [
+        {"type": "show", "target": "cell", "parts": ["golgi", "vesicles"]},
+        {"type": "particle_path", "from": "rough_er", "to": "golgi", "target": "cell"},
+        {"type": "particle_path", "from": "golgi", "to": "vesicles", "target": "cell"},
+        {"type": "move", "target": "cell", "parts": ["vesicles"], "position": [1, 0, 0]},
+        {"type": "label", "anchor": "golgi", "text": "Golgi apparatus"},
+        {"type": "label", "anchor": "vesicles", "text": "Transport vesicles"}
+      ]
+    },
+    {
+      "id": "mitochondria",
+      "start": 18,
+      "duration": 5,
+      "narration": "Mitochondria generate ATP - the energy currency that powers everything the cell does.",
+      "claim_ids": ["mitochondria-atp"],
+      "actions": [
+        {"type": "show", "target": "cell", "parts": ["mitochondria", "atp"]},
+        {"type": "highlight", "target": "cell", "parts": ["mitochondria"]},
+        {"type": "particle_path", "from": "mitochondria", "to": "cytoplasm", "target": "cell"},
+        {"type": "label", "anchor": "mitochondria", "text": "Mitochondria (ATP factory)"},
+        {"type": "label", "anchor": "atp", "text": "ATP molecules"}
+      ]
+    },
+    {
+      "id": "lysosomes",
+      "start": 23,
+      "duration": 4,
+      "narration": "Lysosomes are the recycling centers - they break down waste with powerful enzymes.",
+      "claim_ids": ["lysosomes-degradation"],
+      "actions": [
+        {"type": "show", "target": "cell", "parts": ["lysosomes"]},
+        {"type": "particle_path", "from": "vesicles", "to": "lysosomes", "target": "cell"},
+        {"type": "label", "anchor": "lysosomes", "text": "Lysosomes (recycling center)"}
+      ]
+    },
+    {
+      "id": "outro",
+      "start": 27,
+      "duration": 4,
+      "narration": "Nucleus, ER, Golgi, mitochondria, lysosomes - working together in every cell.",
+      "claim_ids": ["cell-nucleus-dna", "rough-er-protein-synthesis", "golgi-modification-sorting", "mitochondria-atp", "lysosomes-degradation"],
+      "actions": [
+        {"type": "camera", "preset": "wide_cell"},
+        {"type": "show", "target": "cell", "parts": ["nucleus", "rough_er", "golgi", "mitochondria", "lysosomes"]},
+        {"type": "label", "text": "Organelles cooperating in a living cell", "anchor": "cell"}
+      ]
+    }
+  ]
+}
