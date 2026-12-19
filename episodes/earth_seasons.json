@@ -1,0 +1,115 @@
+{
+  "episode_id": "earth_seasons",
+  "title": "Why Earth Has Seasons",
+  "aspect": [9, 16],
+  "fps": 30,
+  "assets": [
+    {
+      "id": "earth_sun_system",
+      "uri": "assets/earth_seasons/earth_sun.glb",
+      "parts": {
+        "sun": "Sun",
+        "earth": "Earth",
+        "earth_axis": "EarthAxis",
+        "orbit_path": "OrbitPath",
+        "equator": "Equator",
+        "north_pole": "NorthPole",
+        "south_pole": "SouthPole",
+        "sunlight_rays": "SunlightRays"
+      },
+      "license_id": "procedural-cc0"
+    }
+  ],
+  "beats": [
+    {
+      "id": "intro",
+      "start": 0,
+      "duration": 3,
+      "narration": "Earth has seasons because of its tilted axis - not because of its distance from the Sun.",
+      "claim_ids": ["seasons-tilt-not-distance", "earth-axial-tilt"],
+      "actions": [
+        {"type": "show", "target": "earth_sun_system", "parts": ["sun", "earth", "earth_axis"]},
+        {"type": "label", "anchor": "earth_axis", "text": "23.5° tilt"},
+        {"type": "label", "anchor": "sun", "text": "Sun"}
+      ]
+    },
+    {
+      "id": "orbit_setup",
+      "start": 3,
+      "duration": 4,
+      "narration": "As Earth orbits the Sun over a year, its axis stays tilted in the same direction in space.",
+      "claim_ids": ["earth-axial-tilt"],
+      "actions": [
+        {"type": "show", "target": "earth_sun_system", "parts": ["orbit_path"]},
+        {"type": "move", "target": "earth_sun_system", "parts": ["earth"], "position": [1, 0, 0], "duration": 4},
+        {"type": "rotate", "target": "earth_sun_system", "parts": ["earth"], "rotation": [0, 0, 23.5]},
+        {"type": "camera", "preset": "orbit_view"}
+      ]
+    },
+    {
+      "id": "summer_solstice",
+      "start": 7,
+      "duration": 5,
+      "narration": "Around June 21, the Northern Hemisphere tilts toward the Sun - summer solstice. More direct light, longer days.",
+      "claim_ids": ["summer-solstice"],
+      "actions": [
+        {"type": "highlight", "target": "earth_sun_system", "parts": ["north_pole", "equator"]},
+        {"type": "particle_path", "from": "sun", "to": "north_pole", "target": "earth_sun_system"},
+        {"type": "camera", "preset": "northern_summer"},
+        {"type": "label", "anchor": "north_pole", "text": "June 21: Summer solstice"},
+        {"type": "label", "anchor": "sunlight_rays", "text": "Direct sunlight"}
+      ]
+    },
+    {
+      "id": "winter_solstice",
+      "start": 12,
+      "duration": 5,
+      "narration": "Around December 21, the Northern Hemisphere tilts away - winter solstice. Less direct light, shorter days.",
+      "claim_ids": ["winter-solstice"],
+      "actions": [
+        {"type": "move", "target": "earth_sun_system", "parts": ["earth"], "position": [-1, 0, 0], "duration": 4},
+        {"type": "particle_path", "from": "sun", "to": "south_pole", "target": "earth_sun_system"},
+        {"type": "camera", "preset": "northern_winter"},
+        {"type": "label", "anchor": "south_pole", "text": "Dec 21: Winter solstice"},
+        {"type": "label", "anchor": "sunlight_rays", "text": "Indirect sunlight"}
+      ]
+    },
+    {
+      "id": "equinoxes",
+      "start": 17,
+      "duration": 4,
+      "narration": "March and September equinoxes - tilt is sideways, equal day and night worldwide.",
+      "claim_ids": ["equinoxes"],
+      "actions": [
+        {"type": "move", "target": "earth_sun_system", "parts": ["earth"], "position": [0, 1, 0], "duration": 2},
+        {"type": "move", "target": "earth_sun_system", "parts": ["earth"], "position": [0, -1, 0], "duration": 2},
+        {"type": "highlight", "target": "earth_sun_system", "parts": ["equator"]},
+        {"type": "label", "anchor": "equator", "text": "Equinoxes: equal day & night"}
+      ]
+    },
+    {
+      "id": "distance_myth",
+      "start": 21,
+      "duration": 3,
+      "narration": "Earth is actually closest to the Sun in January - so distance doesn't cause seasons.",
+      "claim_ids": ["seasons-tilt-not-distance"],
+      "actions": [
+        {"type": "camera", "preset": "close_earth_sun"},
+        {"type": "label", "text": "Perihelion: early January", "anchor": "earth"},
+        {"type": "label", "text": "Tilt causes seasons, not distance", "anchor": "earth_axis"}
+      ]
+    },
+    {
+      "id": "outro",
+      "start": 24,
+      "duration": 4,
+      "narration": "The 23.5 degree tilt, steady as Earth orbits, gives us our four seasons.",
+      "claim_ids": ["earth-axial-tilt"],
+      "actions": [
+        {"type": "camera", "preset": "wide_orbit"},
+        {"type": "show", "target": "earth_sun_system", "parts": ["orbit_path", "earth_axis"]},
+        {"type": "label", "text": "23.5° tilt + orbit = seasons", "anchor": "earth"}
+      ]
+    }
+  ]
+}

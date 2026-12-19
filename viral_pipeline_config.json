@@ -1,0 +1,29 @@
+{
+  "niches": ["biology", "space", "technology", "physics", "chemistry", "health"],
+  "viral_thresholds": {
+    "min_views": 100000,
+    "min_engagement_rate": 0.03,
+    "min_views_per_hour": 1000,
+    "min_viral_score": 50
+  },
+  "production": {
+    "blender_samples": 64,
+    "max_duration_seconds": 60,
+    "fps": 30,
+    "resolution": [1080, 1920],
+    "production_batch_size": 3
+  },
+  "youtube": {
+    "privacy_status": "public",
+    "category_id": "27",
+    "auto_publish": true
+  },
+  "scheduling": {
+    "crawl_frequency_hours": 24,
+    "production_batch_size": 3,
+    "upload_frequency_hours": 12
+  },
+  "api_keys": {
+    "youtube_api_key": "${YOUTUBE_API_KEY}"
+  }
+}

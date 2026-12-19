@@ -11,8 +11,8 @@ class YouTubeUploaderTests(unittest.TestCase):
     def test_public_video_body_contains_metadata_and_language(self):
         body = make_video_body({"title": "Title", "description": "Desc", "tags": ["shorts"]})
         self.assertEqual(body["status"], {"privacyStatus": "public", "selfDeclaredMadeForKids": False})
-        self.assertEqual(body["snippet"]["categoryId"], "23")
-        self.assertEqual(body["snippet"]["defaultAudioLanguage"], "hi")
+        self.assertEqual(body["snippet"]["categoryId"], "27")  # Education
+        self.assertEqual(body["snippet"]["defaultAudioLanguage"], "en")
 
     def test_upload_requests_public_and_attaches_srt(self):
         with tempfile.TemporaryDirectory() as directory:

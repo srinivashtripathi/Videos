@@ -1,0 +1,55 @@
+{
+  "topic_id": "cell_biology",
+  "title": "Inside a Human Cell: Organelles and Their Functions",
+  "niche": "biology",
+  "description": "Major organelles in a human cell: nucleus, mitochondria, ER, Golgi, lysosomes, and how they work together for protein synthesis and energy production.",
+  "sources": [
+    {
+      "claim_id": "cell-nucleus-dna",
+      "text": "The nucleus contains most of the cell's DNA and controls cell activities by regulating gene expression.",
+      "source_url": "https://www.ncbi.nlm.nih.gov/books/NBK9994/",
+      "source_title": "The Cell: A Molecular Approach - The Nucleus",
+      "publisher": "NCBI Bookshelf",
+      "source_review_date": "2020-01-01",
+      "retrieved_at": "2026-12-18",
+      "scope": "eukaryotic cell nucleus function"
+    },
+    {
+      "claim_id": "mitochondria-atp",
+      "text": "Mitochondria generate most of the cell's ATP through oxidative phosphorylation.",
+      "source_url": "https://www.ncbi.nlm.nih.gov/books/NBK9991/",
+      "source_title": "The Cell: A Molecular Approach - Mitochondria",
+      "publisher": "NCBI Bookshelf",
+      "source_review_date": "2020-01-01",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "rough-er-protein-synthesis",
+      "text": "Ribosomes on the rough endoplasmic reticulum synthesize proteins destined for secretion or membrane insertion.",
+      "source_url": "https://www.ncbi.nlm.nih.gov/books/NBK9996/",
+      "source_title": "The Cell: A Molecular Approach - The Endoplasmic Reticulum",
+      "publisher": "NCBI Bookshelf",
+      "source_review_date": "2020-01-01",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "golgi-modification-sorting",
+      "text": "The Golgi apparatus modifies, sorts, and packages proteins and lipids for secretion or delivery to other organelles.",
+      "source_url": "https://www.ncbi.nlm.nih.gov/books/NBK9997/",
+      "source_title": "The Cell: A Molecular Approach - The Golgi Apparatus",
+      "publisher": "NCBI Bookshelf",
+      "source_review_date": "2020-01-01",
+      "retrieved_at": "2026-12-18"
+    },
+    {
+      "claim_id": "lysosomes-degradation",
+      "text": "Lysosomes contain hydrolytic enzymes that break down macromolecules, waste, and foreign material.",
+      "source_url": "https://www.ncbi.nlm.nih.gov/books/NBK9998/",
+      "source_title": "The Cell: A Molecular Approach - Lysosomes",
+      "publisher": "NCBI Bookshelf",
+      "source_review_date": "2020-01-01",
+      "retrieved_at": "2026-12-18"
+    }
+  ],
+  "disclaimer": "This animation shows a generalized human cell. Actual cells vary by type and state. Organelle positions and proportions are simplified for clarity."
+}

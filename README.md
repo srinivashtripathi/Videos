@@ -1,64 +1,122 @@
-# Local Stickman Comedy Shorts
+# 3D Science Explainer Shorts
 
-Generates two-person 2D vector comedy Shorts entirely with local script inference, dual-voice speech synthesis, SVG/Chromium rendering, and FFmpeg. No external AI API, GPU, Blender, Manim, Three.js, Kaggle, or Vast.ai is used.
+Generates fact-based 3D animated explainer Shorts for **space, biology, and general science** topics. Each video is built from:
 
-## Pipeline
+1. **Curated fact packs** with primary sources (NASA, MedlinePlus, NCBI, peer-reviewed textbooks)
+2. **Episode specifications** mapping sourced claims to 3D actions (explode, cutaway, particle paths, labels)
+3. **Procedural Blender assets** generated on-demand (no external model dependencies for core episodes)
+4. **Deterministic Cycles CPU rendering** via headless Blender on GitHub Actions
+5. **Edge-TTS narration** with word-boundary captions (SRT + burned-in)
+6. **Public YouTube upload** with source citations and educational disclaimers
 
-1. `scripts/local_llm.py` downloads and caches a quantized Qwen3 GGUF, then generates a dialogue and YouTube metadata on CPU through `llama-cpp-python`.
-2. `scripts/build_comic_short.py` synthesizes left/right voices with `edge-tts`, computes PCM lip-sync amplitudes, and creates chunked captions and `subs.srt`.
-3. `engines/comic_dialogue_renderer.py` renders 1080×1920 SVG scenes at 30 FPS using Playwright/Chromium and FFmpeg.
-4. `youtube_uploader.py` uploads the video with its title, description, and tags, requests **public** visibility, and attempts to attach the SRT as native captions.
+## Architecture
 
-Generated `video_meta.json`, `subs.srt`, and `final_short.mp4` are local artifacts and are not committed. A topic is added to `used_topics.json` after rendering; the scheduled workflow commits it only after a successful public upload.
-
-## Local setup
-
-Requires Python 3.11+, FFmpeg on `PATH`, and enough RAM/disk for the selected model. Edge TTS and Hugging Face model downloads require internet access; script inference itself is local.
-
-```powershell
-python -m pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
-python -m pip install -r requirements.txt
-python -m playwright install chromium
-python scripts/build_comic_short.py --lang hi --theme red_car_sunset --llm-preset 4b
+```
+facts/<topic>.json          → Curated claims with primary sources
+episodes/<topic>.json       → Scene beats, assets, actions, narration
+scripts/generate_assets.py  → Procedural GLB generation (Blender Python)
+engines/blender_explainer_renderer.py → Headless Cycles rendering
+scripts/build_explainer_short.py    → Full pipeline orchestration
+youtube_uploader.py         → Public YouTube upload + SRT captions
+.github/workflows/daily_explainer_shorts.yml → Scheduled + manual runs
 ```
 
-Use `--llm-preset 1.7b` for lower-memory machines. Set `LOCAL_LLM_PATH` to use an existing GGUF instead of downloading one. `--script-json path/to/plan.json` bypasses the LLM for a hand-written storyboard and does not update `used_topics.json`. `--no-captions` disables burned-in captions but still writes the SRT.
+## Supported Topics (3 niches)
 
-Models:
+| Topic | Niche | Episode | Fact Pack |
+|-------|-------|---------|-----------|
+| `mdi_inhaler` | Biology | How a metered-dose inhaler works (canister, valve, aerosol) | MedlinePlus |
+| `earth_seasons` | Space | Why Earth has seasons (axial tilt, solstices, equinoxes) | NASA Space Place |
+| `cell_biology` | Biology | Inside a human cell (nucleus, ER, Golgi, mitochondria, lysosomes) | NCBI Textbook |
 
-| Preset | Model | Approximate download |
-| --- | --- | --- |
-| `4b` (default) | `unsloth/Qwen3-4B-Instruct-2507-GGUF` / `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` | 2.5 GB |
-| `1.7b` | `bartowski/Qwen_Qwen3-1.7B-GGUF` / `Qwen_Qwen3-1.7B-Q4_K_M.gguf` | 1.1 GB |
+Each topic is **source-grounded**: every narration sentence carries a `claim_id` traceable to a primary source URL.
 
-GGUF models are cached in the Hugging Face cache and ignored by Git. Do not commit them.
+## Quick Start (Local)
 
-## Automatic public YouTube publishing
-
-`.github/workflows/daily_comic_shorts.yml` runs at **10:00 AM and 7:00 PM IST** and supports manual dispatch. It always requests `privacyStatus: public`, verifies the returned visibility, then commits the used topic. It does not publish if rendering fails, authorization fails, or YouTube returns a different visibility.
-
-Add these GitHub Actions secrets:
-
-- `YOUTUBE_CLIENT_ID`
-- `YOUTUBE_CLIENT_SECRET`
-- `YOUTUBE_REFRESH_TOKEN`
-
-To authorize locally, put the OAuth desktop client's `client_secret.json` in the repository root (it is ignored) and run `python get_refresh_token.py`. Store the resulting token in GitHub Secrets. Native `captions.insert` requires `https://www.googleapis.com/auth/youtube.force-ssl`; without it, the video still publishes publicly with burned-in captions and the workflow reports that native CC upload was skipped.
-
-Unaudited Google Cloud API projects created after July 28, 2020 may have uploads forced to private by YouTube. The uploader detects this and fails rather than reporting a public success. Complete YouTube's API audit if needed. YouTube classifies eligible vertical uploads up to three minutes long as Shorts.
-
-To make an existing unlisted upload public without uploading a duplicate:
+Requires: Python 3.11+, Blender 4.2+, FFmpeg, Edge-TTS internet access.
 
 ```powershell
-python youtube_uploader.py --publish-video-id VIDEO_ID
+# Install Python deps
+pip install -r requirements.txt
+
+# Generate assets (runs Blender Python scripts)
+python scripts/generate_assets.py all
+
+# Build a single episode
+python scripts/build_explainer_short.py --topic mdi_inhaler --lang en --blender-samples 32
+
+# Output: final_mdi_inhaler.mp4, subs.srt, video_meta.json
 ```
 
-Upload receipts (`sha256-*.upload.json`) protect against repeating an upload after an uncertain result. Inspect a receipt and the channel before retrying.
+## GitHub Actions (Scheduled + Manual)
 
-## Tests
+Workflow: **Daily 3D Science Explainer Shorts**
+
+- **Schedules**: 10:00 AM & 7:00 PM IST daily
+- **Manual dispatch**: Choose topic (`mdi_inhaler`, `earth_seasons`, `cell_biology`, or `rotate`)
+- **Runs on**: Ubuntu latest (CPU only, Blender 4.2 Cycles CPU)
+- **Secrets required**: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`
+- **Always publishes `public`**; fails if YouTube returns different visibility
+- **Commits `used_topics.json`** only after successful public upload
+
+## YouTube Secrets Setup
+
+1. Create OAuth 2.0 Desktop client in Google Cloud Console
+2. Enable YouTube Data API v3
+3. Run locally: `python get_refresh_token.py` (place `client_secret.json` in repo root)
+4. Copy refresh token to GitHub Actions secrets:
+   - `YOUTUBE_CLIENT_ID`
+   - `YOUTUBE_CLIENT_SECRET`
+   - `YOUTUBE_REFRESH_TOKEN`
+
+For native SRT caption upload, the OAuth consent screen must include scope `https://www.googleapis.com/auth/youtube.force-ssl`. Without it, burned-in captions still work; native upload is skipped with a warning.
+
+## Adding New Topics
+
+1. **Create fact pack**: `facts/<topic>.json` with `topic_id`, `niche`, `description`, `sources[]` (each with `claim_id`, `text`, `source_url`, `publisher`, `source_review_date`, `scope`), and `disclaimer`.
+2. **Create episode**: `episodes/<topic>.json` with `episode_id`, `aspect`, `fps`, `assets[]` (with `parts` mapping), and `beats[]` (each with `start`, `duration`, `narration`, `claim_ids[]`, `actions[]`).
+3. **Add assets** if needed: extend `scripts/generate_assets.py` with a new `create_<topic>_asset()` function.
+3. **Test**: `python scripts/build_explainer_short.py --topic <topic> --blender-samples 16`
+4. **Dispatch workflow** manually to verify full pipeline.
+
+## Educational Integrity
+
+- **No hallucination**: LLM never generates facts; only writes narration from approved `claim_ids`.
+- **Explicit scope**: Each source declares its `scope` (e.g., "metered-dose inhaler, not dry-powder").
+- **Disclaimers**: Every video description includes topic-specific disclaimer + "educational simplification" notice.
+- **Visual abstraction**: Particle trails show direction/sequence, not measured physics. Cutaway planes are labeled as educational cross-sections.
+
+## Repository Structure
+
+```
+.
+├── facts/                    # Curated fact packs (source of truth)
+├── episodes/                 # Episode specifications (scene graph + narration)
+├── assets/                   # Generated GLB assets (gitignored, regenerated)
+├── scripts/
+│   ├── build_explainer_short.py   # Main pipeline
+│   ├── generate_assets.py         # Procedural Blender asset generation
+├── engines/
+│   └── blender_explainer_renderer.py  # Headless Blender Cycles renderer
+├── youtube_uploader.py       # Public upload + SRT captions
+├── get_refresh_token.py      # OAuth helper
+├── .github/workflows/
+│   └── daily_explainer_shorts.yml   # Scheduled + manual CI
+├── tests/
+│   └── test_explainer_pipeline.py   # Schema, facts, captions tests
+├── used_topics.json          # Published topic history (auto-committed)
+├── requirements.txt
+└── README.md
+```
+
+## Testing
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m pytest tests/ -v
 ```
 
-Tests use mocked inference and speech synthesis. They do not download a model or upload to YouTube.
+Tests cover: fact pack loading, episode validation against fact packs, caption timing, SRT formatting, and asset script presence.
+
+## License
+
+Code: MIT. Generated videos inherit source licenses; fact pack sources are public domain (US government) or educational fair use. Procedural assets are CC0.

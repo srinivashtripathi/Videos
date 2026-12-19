@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "3D Explainer Episode Schema",
+  "type": "object",
+  "required": ["episode_id", "title", "aspect", "fps", "assets", "beats"],
+  "properties": {
+    "episode_id": {"type": "string", "pattern": "^[a-z0-9_-]+$"},
+    "title": {"type": "string", "maxLength": 100},
+    "aspect": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+    "fps": {"type": "integer", "minimum": 1, "maximum": 60},
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "uri", "parts"],
+        "properties": {
+          "id": {"type": "string"},
+          "uri": {"type": "string"},
+          "parts": {
+            "type": "object",
+            "additionalProperties": {"type": "string"}
+          },
+          "license_id": {"type": "string"}
+        }
+      }
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "start", "duration", "narration", "claim_ids", "actions"],
+        "properties": {
+          "id": {"type": "string"},
+          "start": {"type": "number", "minimum": 0},
+          "duration": {"type": "number", "minimum": 0.1},
+          "narration": {"type": "string"},
+          "claim_ids": {"type": "array", "items": {"type": "string"}},
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type"],
+              "properties": {
+                "type": {"enum": ["show", "hide", "highlight", "explode", "cutaway", "move", "rotate", "particle_path", "label", "camera"]},
+                "target": {"type": "string"},
+                "parts": {"type": "array", "items": {"type": "string"}},
+                "plane": {"type": "string", "enum": ["sagittal", "coronal", "transverse"]},
+                "from": {"type": "string"},
+                "to": {"type": "string"},
+                "anchor": {"type": "string"},
+                "text": {"type": "string"},
+                "preset": {"type": "string"},
+                "position": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "duration": {"type": "number", "minimum": 0}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
